@@ -40,12 +40,14 @@ const CATEGORIAS = [
   ['Ingreso', 'Otro ingreso', '➕', '#E6E0E3'],
 ];
 
-const CTA_HEADERS = ['Nombre', 'Tipo', 'Emoji', 'Color', 'Meta', 'Saldo'];
+const CTA_HEADERS = ['Nombre', 'Tipo', 'Emoji', 'Color', 'Meta', 'Saldo', 'Límite', 'Pago sin intereses', 'Pago mínimo', 'Día de corte', 'Día de pago', 'Corte capturado', 'Pagos base'];
+const VERSION = 6; // la app la usa para saber si este script está al día
 const TRA_HEADERS = ['ID', 'Fecha', 'Monto', 'Desde', 'Hacia', 'Nota', 'Creado'];
-const FIJ_HEADERS = ['Concepto', 'Categoría', 'Cantidad al mes', 'Notas', 'Último pago', 'Pagado este año'];
+const FIJ_HEADERS = ['Concepto', 'Categoría', 'Cantidad al mes', 'Notas', 'Último pago', 'Pagado este año', 'Día de pago'];
 const CUENTAS_DEFAULT = [
   { nombre: 'Débito', tipo: 'Disponible', emoji: '💳', color: '#F9C6D3' },
   { nombre: 'Efectivo', tipo: 'Disponible', emoji: '💵', color: '#C8EBDD' },
+  { nombre: 'Crédito', tipo: 'Crédito', emoji: '🩷', color: '#D9CFF5' },
 ];
 
 const PINK = '#FDE2EC';
@@ -263,9 +265,9 @@ function doGet(e) {
   try {
     if (p.action === 'list') {
       const ss = SpreadsheetApp.getActive();
-      if (!ss.getSheetByName(SHEETS.cta) || !ss.getSheetByName(SHEETS.tra)) setupDinero_(ss);
+      if (!ss.getSheetByName(SHEETS.cta) || !ss.getSheetByName(SHEETS.tra) || !cuentas_(ss).some((c) => c.tipo === 'Crédito')) setupDinero_(ss);
       if (!ss.getSheetByName(SHEETS.fij)) setupFijos_(ss);
-      return json_({ ok: true, movimientos: list_(ss), categorias: categorias_(ss), cuentas: cuentas_(ss), traspasos: traspasos_(ss), gastosFijos: fijos_(ss) });
+      return json_({ ok: true, version: VERSION, movimientos: list_(ss), categorias: categorias_(ss), cuentas: cuentas_(ss), traspasos: traspasos_(ss), gastosFijos: fijos_(ss) });
     }
     return json_({ ok: true, app: 'Cuentitas' });
   } catch (err) {
@@ -665,9 +667,12 @@ function setupDinero_(ss) {
   let cta = ss.getSheetByName(SHEETS.cta);
   if (!cta) {
     cta = ss.insertSheet(SHEETS.cta);
-    cta.getRange(1, 1, 1, CTA_HEADERS.length).setValues([CTA_HEADERS]);
     writeCuentas_(ss, CUENTAS_DEFAULT);
+  } else {
+    const actuales = cuentas_(ss);
+    if (!actuales.some((c) => c.tipo === 'Crédito')) writeCuentas_(ss, actuales.concat(CUENTAS_DEFAULT[2]));
   }
+  cta.getRange(1, 1, 1, CTA_HEADERS.length).setValues([CTA_HEADERS]);
   styleHeader_(cta.getRange(1, 1, 1, CTA_HEADERS.length));
   cta.setFrozenRows(1);
   cta.setColumnWidth(1, 160);
@@ -698,16 +703,25 @@ function writeCuentas_(ss, list) {
     const r = i + 2;
     return [
       safe_(c.nombre),
-      c.tipo === 'Apartado' ? 'Apartado' : 'Disponible',
+      ['Apartado', 'Crédito'].includes(c.tipo) ? c.tipo : 'Disponible',
       c.emoji || '',
       c.color || '',
       Number(c.meta) || '',
       `=SUMIFS(${R.monto},${R.tipo},"Ingreso",${R.metodo},$A${r})-SUMIFS(${R.monto},${R.tipo},"Gasto",${R.metodo},$A${r})` +
         `+SUMIFS(${T}$C:$C,${T}$E:$E,$A${r})-SUMIFS(${T}$C:$C,${T}$D:$D,$A${r})`,
+      Number(c.limite) || '',
+      Number(c.pagoSinInt) || '',
+      Number(c.pagoMin) || '',
+      Number(c.corteDia) || '',
+      Number(c.pagoDia) || '',
+      c.corteAl || '',
+      Number(c.pagosBase) || '',
     ];
   });
   sh.getRange(2, 1, rows.length, CTA_HEADERS.length).setValues(rows);
-  sh.getRange(2, 5, rows.length, 2).setNumberFormat(MONEY);
+  sh.getRange(2, 5, rows.length, 5).setNumberFormat(MONEY);
+  sh.getRange(2, 12, rows.length, 1).setNumberFormat('dd/mm/yyyy');
+  sh.getRange(2, 13, rows.length, 1).setNumberFormat(MONEY);
   return rows.length;
 }
 
@@ -715,10 +729,12 @@ function cuentas_(ss) {
   const sh = ss.getSheetByName(SHEETS.cta);
   if (!sh || sh.getLastRow() < 2) return CUENTAS_DEFAULT;
   return sh
-    .getRange(2, 1, sh.getLastRow() - 1, 5)
+    .getRange(2, 1, sh.getLastRow() - 1, CTA_HEADERS.length)
     .getValues()
     .filter((r) => r[0])
-    .map((r) => ({ nombre: String(r[0]), tipo: r[1] || 'Disponible', emoji: r[2] || '💰', color: r[3] || '#F6DCE6', meta: Number(r[4]) || 0 }));
+    .map((r) => ({ nombre: String(r[0]), tipo: r[1] || 'Disponible', emoji: r[2] || '💰', color: r[3] || '#F6DCE6', meta: Number(r[4]) || 0,
+      limite: Number(r[6]) || 0, pagoSinInt: Number(r[7]) || 0, pagoMin: Number(r[8]) || 0, corteDia: Number(r[9]) || 0, pagoDia: Number(r[10]) || 0,
+      corteAl: r[11] instanceof Date ? Utilities.formatDate(r[11], ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd') : String(r[11] || ''), pagosBase: Number(r[12]) || 0 }));
 }
 
 function traspasos_(ss) {
@@ -833,7 +849,7 @@ function setupFijos_(ss) {
   sh.getRange(1, 1, 1, FIJ_HEADERS.length).setValues([FIJ_HEADERS]);
   styleHeader_(sh.getRange(1, 1, 1, FIJ_HEADERS.length));
   sh.setFrozenRows(1);
-  [180, 150, 130, 240, 120, 140].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  [180, 150, 130, 240, 120, 140, 100].forEach((w, i) => sh.setColumnWidth(i + 1, w));
   sh.getRange('H1:I1').setValues([['Total al mes', '=SUM(C2:C)']]).setFontWeight('bold').setBackground(PINK).setFontColor(INK);
   sh.getRange('I1').setNumberFormat(MONEY);
 
@@ -847,10 +863,10 @@ function fijos_(ss) {
   const sh = ss.getSheetByName(SHEETS.fij);
   if (!sh || sh.getLastRow() < 2) return [];
   return sh
-    .getRange(2, 1, sh.getLastRow() - 1, 4)
+    .getRange(2, 1, sh.getLastRow() - 1, FIJ_HEADERS.length)
     .getValues()
     .filter((r) => r[0])
-    .map((r) => ({ concepto: String(r[0]), categoria: String(r[1] || ''), monto: Number(r[2]) || 0, notas: String(r[3] || '') }));
+    .map((r) => ({ concepto: String(r[0]), categoria: String(r[1] || ''), monto: Number(r[2]) || 0, notas: String(r[3] || ''), dia: Number(r[6]) || 0 }));
 }
 
 function saveFijos_(ss, d) {
@@ -870,6 +886,7 @@ function saveFijos_(ss, d) {
         safe_(f.notas),
         `=IF(COUNTIFS(${F},$A${r})=0,"",MAXIFS(${R.fecha},${F},$A${r}))`,
         `=SUMIFS(${R.monto},${F},$A${r},${R.fecha},">="&DATE(YEAR(TODAY()),1,1),${R.fecha},"<"&DATE(YEAR(TODAY())+1,1,1))`,
+        Number(f.dia) || '',
       ];
     });
     sh.getRange(2, 1, rows.length, FIJ_HEADERS.length).setValues(rows);

@@ -1,5 +1,5 @@
 // Guarda la app para que abra aunque no haya señal. Los datos siempre van directo a Google.
-const CACHE = 'cuentitas-v5';
+const CACHE = 'cuentitas-v6';
 const SHELL = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
