@@ -315,6 +315,32 @@
   .money-in input:focus { border-color: var(--pink-300); }
   .budget-sum { display: flex; justify-content: space-between; margin-top: 14px; font-weight: 700; }
 
+  .fx { margin-top: 10px; padding: 0; overflow: hidden; }
+  .fx-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; text-align: left; }
+  .fx-head .e { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 19px; }
+  .fx-head .mid { flex: 1; min-width: 0; }
+  .fx-head .t { font-weight: 700; overflow-wrap: anywhere; }
+  .fx-head .s { font-size: 13px; color: var(--muted); margin-top: 1px; }
+  .fx-head .s.paid { color: var(--green); }
+  .fx-head .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fx-head .chev { transition: transform .2s; }
+  .fx-head[aria-expanded=true] .chev { transform: rotate(90deg); }
+  .fx-body { border-top: 1px solid var(--line); padding: 12px 14px 14px; }
+  .fx-note { font-size: 14px; color: var(--muted); margin: 0 0 10px; overflow-wrap: anywhere; }
+  .fx-year { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .fx-year .mid { text-align: center; font-size: 14px; }
+  .fx-year .icon-btn { width: 36px; height: 36px; font-size: 20px; line-height: 1; }
+  .fx-pay { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .fx-pay .d { width: 52px; flex: none; color: var(--muted); }
+  .fx-pay .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fx-pay b { font-variant-numeric: tabular-nums; }
+  .fx-pay button { color: var(--muted); font-size: 18px; padding: 4px 8px; margin-right: -8px; }
+  .pick { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+  .pick input { width: 22px; height: 22px; flex: none; accent-color: var(--pink-500); }
+  .pick .mid { flex: 1; min-width: 0; }
+  .pick .s { font-size: 13px; color: var(--muted); }
+  select.text { background-image: none; }
+
   .sheet-bg { position: fixed; inset: 0; background: rgba(74, 46, 58, .35); z-index: 30; opacity: 0; pointer-events: none; transition: opacity .2s; }
   .sheet-bg.show { opacity: 1; pointer-events: auto; }
   .sheet {
@@ -378,6 +404,11 @@
       <input type="date" id="fecha">
     </div>
 
+    <div class="field" id="fijoField" hidden>
+      <label class="label" for="fijoSel">Gasto fijo <span class="hint">opcional</span></label>
+      <select class="text" id="fijoSel"></select>
+    </div>
+
     <button type="button" class="add-note" id="addNoteBtn">+ Agregar nota</button>
     <div class="field" id="notaField" hidden>
       <label class="label" for="notas">Notas <span class="hint">opcional</span></label>
@@ -428,6 +459,7 @@
     <div class="seg small" id="moneySeg" style="margin-top:14px">
       <button type="button" data-v="disponible" class="on">Disponible</button>
       <button type="button" data-v="ahorros">Ahorros</button>
+      <button type="button" data-v="fijos">Fijos</button>
       <button type="button" data-v="historial">Historial</button>
     </div>
     <div id="moneyBody"></div>
@@ -590,6 +622,10 @@
     queue: LS.get('queue', []),
     cuentas: LS.get('cuentas', DEFAULT_CUENTAS),
     tras: LS.get('tras', []),
+    fijos: LS.get('fijos', []),
+    fijosOk: LS.get('fijosOk', false),
+    fijoOpen: new Set(),
+    fijoYear: new Date().getFullYear(),
     moneyTab: 'disponible',
     catAdminTipo: 'Gasto',
     month: ym(new Date()),
@@ -599,7 +635,7 @@
   };
   const cfg = () => ({ url: LS.get('url', ''), token: LS.get('token', '') });
   const isDemo = () => !cfg().url;
-  const persist = () => { LS.set('movs', state.movs); LS.set('queue', state.queue); LS.set('cats', state.cats); LS.set('cuentas', state.cuentas); LS.set('tras', state.tras); };
+  const persist = () => { LS.set('movs', state.movs); LS.set('queue', state.queue); LS.set('cats', state.cats); LS.set('cuentas', state.cuentas); LS.set('tras', state.tras); LS.set('fijos', state.fijos); LS.set('fijosOk', state.fijosOk); };
   const catOf = (name) => state.cats.find((c) => c.nombre === name);
   const isPending = (m) => !(m.concepto && m.categoria);
   const pendingIds = () => new Set(state.queue.map((q) => q.data.id));
@@ -649,8 +685,9 @@
     await flushQueue();
     if (state.queue.length) { renderAll(); return; }
     try {
+      const before = changes;
       const j = await apiGet();
-      applyServer(j);
+      if (before === changes) applyServer(j);
       state.syncError = '';
       persist();
     } catch (e) {
@@ -664,9 +701,13 @@
     if (j.categorias && j.categorias.length) state.cats = j.categorias;
     if (j.cuentas && j.cuentas.length) state.cuentas = j.cuentas;
     if (j.traspasos) state.tras = j.traspasos;
+    state.fijosOk = !!j.gastosFijos;
+    if (j.gastosFijos) state.fijos = j.gastosFijos;
   }
 
+  let changes = 0; // cuenta cambios locales, para no pisarlos con una respuesta vieja
   function enqueue(action, data) {
+    changes++;
     if (isDemo()) return;
     state.queue.push({ action, data });
     persist();
@@ -756,6 +797,7 @@
     $('#monto').value = '';
     $('#concepto').value = '';
     $('#notas').value = '';
+    $('#fijoSel').value = '';
     $('#fecha').value = today();
     $('#notaField').hidden = true;
     $('#addNoteBtn').hidden = false;
@@ -770,6 +812,7 @@
     renderMetodos();
     renderCats();
     renderConcepts();
+    renderFijoSel();
     renderSaveBtn();
   }
 
@@ -782,6 +825,7 @@
     $('#monto').value = m.monto ? String(m.monto) : '';
     $('#concepto').value = m.concepto || '';
     $('#notas').value = m.notas || '';
+    renderFijoSel(m.fijo || '');
     $('#fecha').value = m.fecha || today();
     $('#notaField').hidden = !m.notas;
     $('#addNoteBtn').hidden = !!m.notas;
@@ -819,6 +863,7 @@
       notas: $('#notas').value.trim(),
       origen: editing ? editing.origen || 'App' : 'App',
       comercio: editing ? editing.comercio || '' : '',
+      fijo: state.tipo === 'Gasto' ? $('#fijoSel').value : '',
       creado: editing ? editing.creado : new Date().toISOString(),
     };
     mov.estado = isPending(mov) ? 'Por revisar' : 'Completo';
@@ -898,9 +943,20 @@
 
   /* ───────── Resumen ───────── */
   function inPeriod(m, month, period) {
-    if (!(m.fecha || '').startsWith(month)) return false;
-    const d = Number(m.fecha.slice(8, 10));
-    return period === 'mes' || (period === 'q1' ? d <= 15 : d >= 16);
+    if (!m.fecha) return false;
+    const p = periodoDe(m.tipo, m.fecha);
+    return p.month === month && (period === 'mes' || period === p.q);
+  }
+  // Los gastos van por fecha (1–15 y 16–fin). Los ingresos del día de pago cuentan para la quincena
+  // que empieza: el 15 → 2ª quincena; el 30, 31 o último día del mes → 1ª del mes siguiente.
+  function periodoDe(tipo, fecha) {
+    const month = fecha.slice(0, 7);
+    const [y, mo, d] = fecha.split('-').map(Number);
+    if (tipo === 'Ingreso') {
+      if (d >= 30 || d === new Date(y, mo, 0).getDate()) return { month: shiftMonth(month, 1), q: 'q1', movido: true };
+      if (d === 15) return { month, q: 'q2', movido: true };
+    }
+    return { month, q: d <= 15 ? 'q1' : 'q2', movido: false };
   }
   function prevPeriod(month, period) {
     if (period === 'mes') return [shiftMonth(month, -1), 'mes'];
@@ -1054,6 +1110,7 @@
   function renderAll() {
     $$('.month-label').forEach((h) => (h.textContent = monthLabel(state.month)));
     renderConcepts();
+    renderFijoSel();
     renderList();
     renderSummary();
     renderMoney();
@@ -1179,12 +1236,12 @@
     });
     paint();
   }
-  const nameTaken = (list, name, except) => list.some((x) => x !== except && norm(x.nombre) === norm(name));
+  const nameTaken = (list, name, except) => list.some((x) => !(except && x.nombre === except.nombre) && norm(x.nombre) === norm(name));
 
   /* ───────── Categorías ───────── */
   function commitCats(cats, renames = {}) {
     state.cats = cats;
-    if (Object.keys(renames).length) state.movs.forEach((m) => { if (renames[m.categoria]) m.categoria = renames[m.categoria]; });
+    if (Object.keys(renames).length) [...state.movs, ...state.fijos].forEach((m) => { if (renames[m.categoria]) m.categoria = renames[m.categoria]; });
     persist();
     enqueue('saveCats', { cats, renames });
     renderForm();
@@ -1222,7 +1279,7 @@
         if (nameTaken(state.cats, nombre, cat)) { toast('Ya existe una categoría con ese nombre'); return; }
         const pres = el.querySelector('#fPres') ? parseAmount(el.querySelector('#fPres').value) || 0 : 0;
         const nueva = { tipo, nombre, emoji: look.emoji || '•', color: look.color, presupuesto: pres };
-        const cats = cat ? state.cats.map((c) => (c === cat ? nueva : c)) : state.cats.concat(nueva);
+        const cats = cat ? state.cats.map((c) => (c.nombre === cat.nombre ? nueva : c)) : state.cats.concat(nueva);
         const renames = cat && cat.nombre !== nombre ? { [cat.nombre]: nombre } : {};
         if (state.categoria === (cat && cat.nombre)) state.categoria = nombre;
         commitCats(cats, renames);
@@ -1233,7 +1290,7 @@
       if (del) del.addEventListener('click', () => {
         const n = state.movs.filter((m) => m.categoria === cat.nombre).length;
         if (!confirm(`¿Eliminar "${cat.nombre}"?${n ? `\n\n${n} movimiento${n === 1 ? '' : 's'} la conservan como texto, pero ya no aparecerá en los resúmenes.` : ''}`)) return;
-        commitCats(state.cats.filter((c) => c !== cat));
+        commitCats(state.cats.filter((c) => c.nombre !== cat.nombre));
         closeSheet();
         toast('Categoría eliminada');
       });
@@ -1295,6 +1352,13 @@
 
   function renderBudgetHint() {
     const el = $('#budgetHint');
+    if (state.tipo === 'Ingreso') {
+      const p = periodoDe('Ingreso', $('#fecha').value || today());
+      el.hidden = !p.movido;
+      el.className = 'budget-hint';
+      el.textContent = `Cuenta para la ${p.q === 'q1' ? '1ª' : '2ª'} quincena de ${monthLabel(p.month)}`;
+      return;
+    }
     const c = state.tipo === 'Gasto' && catOf(state.categoria);
     if (!c || !(Number(c.presupuesto) > 0)) { el.hidden = true; return; }
     const f = $('#fecha').value || today();
@@ -1344,6 +1408,8 @@
     $$('#moneySeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === state.moneyTab));
     const b = balances();
     const body = $('#moneyBody');
+    $('#moveBtn').hidden = state.moneyTab === 'fijos';
+    $('#moneySeg').style.marginTop = state.moneyTab === 'fijos' ? '0' : '14px';
     const accItem = (c, sub) => `<button type="button" class="item" data-acc="${esc(c.nombre)}">
       <span class="e" style="background:${esc(c.color)}">${esc(c.emoji)}</span>
       <span class="mid"><div class="t">${esc(c.nombre)}</div><div class="s">${sub}</div></span>
@@ -1352,7 +1418,7 @@
     if (state.moneyTab === 'disponible') {
       const disp = disponibles();
       const total = disp.reduce((s, c) => s + b[c.nombre], 0);
-      const sinAjuste = !state.tras.some((t) => t.desde === 'Ajuste' || t.hacia === 'Ajuste');
+      const sinAjuste = !state.tras.some((t) => (t.desde === 'Ajuste' && disp.some((c) => c.nombre === t.hacia)) || (t.hacia === 'Ajuste' && disp.some((c) => c.nombre === t.desde)));
       body.innerHTML = `
         <div class="card hero" style="margin-top:14px"><div class="k">Dinero disponible</div>
           <div class="v${total < 0 ? ' neg' : ''}">${fmt(total)}</div><div class="sub">${disp.map((c) => c.nombre).join(' + ')}</div></div>
@@ -1376,6 +1442,8 @@
           </button>`;
         }).join('') || `<div class="empty"><div class="big">🐷</div>Crea tus apartados con el mismo nombre que tienen en Banamex.</div>`}
         <button type="button" class="ghost wide" id="newApt">+ Nuevo apartado</button>`;
+    } else if (state.moneyTab === 'fijos') {
+      body.innerHTML = fijosHTML();
     } else {
       const rows = [...state.tras].sort((a, c) => (c.fecha || '').localeCompare(a.fecha || '') || (c.creado || '').localeCompare(a.creado || ''));
       if (!rows.length) { body.innerHTML = `<div class="empty"><div class="big">⇄</div>Aquí verás cada vez que muevas dinero entre tus cuentas y apartados.</div>`; return; }
@@ -1462,8 +1530,10 @@
     const bal = apt ? balances()[apt.nombre] || 0 : 0;
     openSheet(apt ? 'Editar apartado' : 'Nuevo apartado', `
       <div class="preview"><span class="e" id="fPreview"></span></div>
-      ${apt ? `<p class="tip" style="margin-top:4px">Tiene <b>${fmt(bal)}</b></p>
-        <div class="row-actions"><button type="button" class="ghost" id="aIn">+ Meter dinero</button><button type="button" class="ghost" id="aOut">− Sacar dinero</button></div>` : ''}
+      <div class="card amount-card"><label for="fSaldo">${apt ? '¿Cuánto tiene?' : '¿Cuánto tiene ya?'}</label>
+        <div class="amount"><span>$</span><input class="money" id="fSaldo" inputmode="decimal" value="${bal > 0 ? bal : ''}" placeholder="0" autocomplete="off"></div></div>
+      <p class="tip">Cambiar esta cantidad no le quita ni le suma a tus otras cuentas.</p>
+      ${apt ? `<div class="row-actions"><button type="button" class="ghost" id="aIn">+ Meter dinero</button><button type="button" class="ghost" id="aOut">− Sacar dinero</button></div>` : ''}
       <div class="field"><label class="label" for="fNombre">Nombre</label><input class="text" id="fNombre" value="${esc(apt ? apt.nombre : '')}" placeholder="Ej. Viaje a Japón" autocomplete="off"></div>
       <div class="field"><label class="label" for="fMeta">Meta <span class="hint">opcional</span></label>
         <div class="money-in" style="color:var(--ink)">$&nbsp;<input class="money" id="fMeta" inputmode="decimal" value="${apt && apt.meta ? apt.meta : ''}" placeholder="Sin meta" style="width:100%;text-align:left"></div></div>
@@ -1482,21 +1552,199 @@
         if (!nombre) { toast('Ponle un nombre'); return; }
         if (nombre === 'Ajuste' || nameTaken(state.cuentas, nombre, apt)) { toast('Ya existe una cuenta con ese nombre'); return; }
         const nuevo = { nombre, tipo: 'Apartado', emoji: look.emoji || '🐷', color: look.color, meta: parseAmount(el.querySelector('#fMeta').value) || 0 };
-        const list = apt ? state.cuentas.map((c) => (c === apt ? nuevo : c)) : state.cuentas.concat(nuevo);
+        const campo = el.querySelector('#fSaldo');
+        const cambio = campo.value !== campo.defaultValue;
+        const actual = apt ? balances()[apt.nombre] || 0 : 0;
+        const delta = cambio ? Math.round(((parseAmount(campo.value) || 0) - actual) * 100) / 100 : 0;
+        const list = apt ? state.cuentas.map((c) => (c.nombre === apt.nombre ? nuevo : c)) : state.cuentas.concat(nuevo);
         commitCuentas(list, apt && apt.nombre !== nombre ? { [apt.nombre]: nombre } : {});
+        if (delta) addTraspaso({ id: uid(), fecha: today(), monto: Math.abs(delta), desde: delta > 0 ? 'Ajuste' : nombre, hacia: delta > 0 ? nombre : 'Ajuste', nota: apt ? 'Ajuste de saldo' : 'Saldo inicial', creado: new Date().toISOString() });
         closeSheet();
         toast(apt ? 'Apartado actualizado ✿' : 'Apartado creado 🐷');
       });
       const del = el.querySelector('#fDel');
       if (del) del.addEventListener('click', () => {
-        if (Math.abs(bal) >= 0.01) { toast(`Primero saca los ${fmt(bal)} que tiene`); return; }
+        if (Math.abs(bal) >= 0.01) { toast(`Primero saca los ${fmt(bal)} o deja la cantidad en 0`); return; }
         if (!confirm(`¿Eliminar el apartado "${apt.nombre}"? Su historial de movimientos se queda.`)) return;
-        commitCuentas(state.cuentas.filter((c) => c !== apt));
+        commitCuentas(state.cuentas.filter((c) => c.nombre !== apt.nombre));
         closeSheet();
         toast('Apartado eliminado');
       });
     });
   }
+
+  /* ───────── Gastos fijos ───────── */
+  const fijoOf = (n) => state.fijos.find((f) => f.concepto === n);
+  const pagosDe = (n) => state.movs.filter((m) => m.tipo !== 'Ingreso' && m.fijo === n).sort(sortMovs);
+  const fechaCorta = (f) => { const d = parseD(f); return `${d.getDate()} ${MES_C[d.getMonth()]}`; };
+  const suma = (list) => list.reduce((s, x) => s + (x.monto || 0), 0);
+
+  function fijosListo() {
+    if (isDemo() || state.fijosOk) return true;
+    toast('Primero actualiza Code.gs en Apps Script');
+    return false;
+  }
+
+  function commitFijos(list, renames = {}) {
+    state.fijos = list;
+    state.movs.forEach((m) => { if (m.fijo && Object.hasOwn(renames, m.fijo)) m.fijo = renames[m.fijo]; });
+    persist();
+    enqueue('saveFijos', { fijos: list, renames });
+    renderAll();
+  }
+
+  function asignar(cambios) {
+    state.movs.forEach((m) => { if (Object.hasOwn(cambios, m.id)) m.fijo = cambios[m.id]; });
+    persist();
+    enqueue('assignFijo', { cambios });
+    renderAll();
+  }
+
+  // Selector en el formulario de registro
+  function renderFijoSel(value) {
+    const sel = $('#fijoSel');
+    const v = value === undefined ? sel.value : value;
+    sel.innerHTML = '<option value="">Ninguno</option>' + state.fijos.map((f) => `<option value="${esc(f.concepto)}">${esc(f.concepto)} · ${fmt(f.monto)}</option>`).join('');
+    sel.value = fijoOf(v) ? v : '';
+    $('#fijoField').hidden = state.tipo !== 'Gasto' || !state.fijos.length;
+  }
+
+  function fijosHTML() {
+    const mes = ym(new Date());
+    const total = suma(state.fijos);
+    const pagado = (f) => pagosDe(f.concepto).find((m) => (m.fecha || '').startsWith(mes));
+    const nPag = state.fijos.filter(pagado).length;
+    const y = state.fijoYear;
+    const orden = [...state.fijos].sort((a, b) => a.categoria.localeCompare(b.categoria) || a.concepto.localeCompare(b.concepto));
+    return `
+      <div class="card hero" style="margin-top:14px"><div class="k">Gastos fijos al mes</div>
+        <div class="v">${fmt(total)}</div>
+        <div class="sub">${fmt(total * 12)} al año${state.fijos.length ? ` · ${nPag} de ${state.fijos.length} pagados este mes` : ''}</div></div>
+      ${orden.map((f) => {
+        const c = catOf(f.categoria);
+        const open = state.fijoOpen.has(f.concepto);
+        const p = pagado(f);
+        const pagos = open ? pagosDe(f.concepto).filter((m) => (m.fecha || '').startsWith(String(y))) : [];
+        return `<div class="card fx">
+          <button type="button" class="fx-head" data-fx="toggle" data-n="${esc(f.concepto)}" aria-expanded="${open}">
+            <span class="e" style="background:${c ? esc(c.color) : 'var(--pink-50)'}">${c ? esc(c.emoji) : '📌'}</span>
+            <span class="mid"><div class="t">${esc(f.concepto)}</div><div class="s">${esc(f.categoria || 'Sin categoría')}</div>
+              <div class="s${p ? ' paid' : ''}">${p ? `Pagado el ${fechaCorta(p.fecha)}` : 'Sin pago este mes'}</div></span>
+            <span class="amt">${fmt(f.monto)}</span><span class="chev">›</span></button>
+          ${open ? `<div class="fx-body">
+            ${f.notas ? `<p class="fx-note">${esc(f.notas)}</p>` : ''}
+            <div class="fx-year"><button type="button" class="icon-btn" data-fx="year" data-k="-1" aria-label="Año anterior">‹</button>
+              <div class="mid"><b>${y}</b><br>${pagos.length} pago${pagos.length === 1 ? '' : 's'} · ${fmt(suma(pagos))}</div>
+              <button type="button" class="icon-btn" data-fx="year" data-k="1" aria-label="Año siguiente">›</button></div>
+            ${pagos.map((m) => `<div class="fx-pay"><span class="d">${fechaCorta(m.fecha)}</span><span class="n">${esc(m.concepto || 'Sin concepto')}</span><b>${fmt(m.monto)}</b>
+              <button type="button" data-fx="quitar" data-id="${esc(m.id)}" aria-label="Quitar este pago">×</button></div>`).join('') || `<p class="fx-note" style="text-align:center;margin:12px 0 0">Sin pagos asignados en ${y}.</p>`}
+            <div class="row-actions"><button type="button" class="ghost" data-fx="asignar" data-n="${esc(f.concepto)}">+ Asignar pagos</button>
+              <button type="button" class="ghost" data-fx="editar" data-n="${esc(f.concepto)}">Editar</button></div>
+          </div>` : ''}</div>`;
+      }).join('') || `<div class="empty"><div class="big">📌</div>Agrega lo que pagas cada mes: casa, celular, suscripciones…</div>`}
+      <button type="button" class="ghost wide" data-fx="nuevo">+ Nuevo gasto fijo</button>`;
+  }
+
+  function openFijo(f) {
+    if (!fijosListo()) return;
+    const cats = state.cats.filter((c) => c.tipo === 'Gasto').map((c) => c.nombre);
+    if (f && f.categoria && !cats.includes(f.categoria)) cats.push(f.categoria);
+    openSheet(f ? 'Editar gasto fijo' : 'Nuevo gasto fijo', `
+      <div class="field"><label class="label" for="xCon">Concepto</label><input class="text" id="xCon" value="${esc(f ? f.concepto : '')}" placeholder="Ej. CapCut" autocomplete="off"></div>
+      <div class="field"><label class="label" for="xCat">Categoría</label><select class="text" id="xCat"><option value="">Elige una categoría</option>${cats.map((n) => `<option${f && f.categoria === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+      <div class="field"><label class="label" for="xMon">Cantidad al mes</label><input class="text money" id="xMon" inputmode="decimal" value="${f && f.monto ? f.monto : ''}" placeholder="$0" autocomplete="off"></div>
+      <div class="field"><label class="label" for="xNot">Notas <span class="hint">opcional</span></label><textarea id="xNot" rows="2" placeholder="Ej. Se cobra el día 1">${esc(f ? f.notas : '')}</textarea></div>
+      <button type="button" class="primary" id="xSave">${f ? 'Guardar cambios' : 'Agregar gasto fijo'}</button>
+      ${f ? '<button type="button" class="danger wide" id="xDel">Eliminar gasto fijo</button>' : ''}
+    `, (el) => {
+      el.querySelector('#xSave').addEventListener('click', () => {
+        const nuevo = { concepto: el.querySelector('#xCon').value.trim(), categoria: el.querySelector('#xCat').value, monto: parseAmount(el.querySelector('#xMon').value) || 0, notas: el.querySelector('#xNot').value.trim() };
+        if (!nuevo.concepto) { toast('Escribe el concepto'); return; }
+        if (!nuevo.categoria) { toast('Elige una categoría'); return; }
+        if (!nuevo.monto) { toast('Escribe la cantidad al mes'); return; }
+        const old = f && f.concepto;
+        if (state.fijos.some((x) => x.concepto !== old && norm(x.concepto) === norm(nuevo.concepto))) { toast('Ya tienes un gasto fijo con ese nombre'); return; }
+        if (old) state.fijoOpen.delete(old);
+        state.fijoOpen.add(nuevo.concepto);
+        commitFijos(f ? state.fijos.map((x) => (x.concepto === old ? nuevo : x)) : state.fijos.concat(nuevo), old && old !== nuevo.concepto ? { [old]: nuevo.concepto } : {});
+        closeSheet();
+        toast(f ? 'Gasto fijo actualizado ✿' : 'Gasto fijo agregado ✿');
+      });
+      const del = el.querySelector('#xDel');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm(`¿Eliminar "${f.concepto}" de tus gastos fijos?\n\nTus transacciones no se borran, solo dejan de estar asignadas.`)) return;
+        commitFijos(state.fijos.filter((x) => x.concepto !== f.concepto), { [f.concepto]: '' });
+        closeSheet();
+        toast('Gasto fijo eliminado');
+      });
+    });
+  }
+
+  function openAsignar(f) {
+    if (!fijosListo()) return;
+    const sel = new Set(pagosDe(f.concepto).map((m) => m.id));
+    const antes = new Set(sel);
+    const k = norm(f.concepto);
+    const rank = (m) => (norm(`${m.concepto} ${m.comercio || ''}`).includes(k) ? 0 : m.categoria === f.categoria ? 1 : 2);
+    openSheet(`Pagos de ${esc(f.concepto)}`, `
+      <p class="muted">Marca las transacciones que son pagos de este gasto. Las más parecidas salen primero.</p>
+      <input class="text" id="aBuscar" placeholder="Buscar por concepto, categoría o monto" aria-label="Buscar transacciones" autocomplete="off">
+      <div id="aLista" style="margin-top:8px"></div>
+      <button type="button" class="primary" id="aSave" style="position:sticky;bottom:0">Guardar</button>
+    `, (el) => {
+      const paint = () => {
+        const q = norm(el.querySelector('#aBuscar').value);
+        const all = state.movs
+          .filter((m) => m.tipo !== 'Ingreso' && (!q || norm(`${m.concepto} ${m.comercio || ''} ${m.categoria} ${m.monto}`).includes(q)))
+          .sort((a, b) => antes.has(b.id) - antes.has(a.id) || rank(a) - rank(b) || sortMovs(a, b));
+        el.querySelector('#aLista').innerHTML = all.slice(0, 60).map((m) => `<label class="pick"><input type="checkbox" value="${esc(m.id)}"${sel.has(m.id) ? ' checked' : ''}>
+          <span class="mid"><div>${esc(m.concepto || 'Sin concepto')}</div><div class="s">${esc(fechaCorta(m.fecha))} ${esc(m.fecha.slice(0, 4))} · ${esc(m.categoria || 'Sin categoría')}${m.fijo && m.fijo !== f.concepto ? ` · ahora en ${esc(m.fijo)}` : ''}</div></span><b>${fmt(m.monto)}</b></label>`).join('')
+          + (all.length > 60 ? '<p class="tip">Hay más. Usa el buscador para encontrarlas.</p>' : '') || '<p class="tip">No encontré transacciones.</p>';
+        el.querySelector('#aSave').textContent = `Guardar · ${sel.size} pago${sel.size === 1 ? '' : 's'}`;
+      };
+      paint();
+      el.querySelector('#aBuscar').addEventListener('input', paint);
+      el.querySelector('#aLista').addEventListener('change', (e) => {
+        if (e.target.checked) sel.add(e.target.value); else sel.delete(e.target.value);
+        el.querySelector('#aSave').textContent = `Guardar · ${sel.size} pago${sel.size === 1 ? '' : 's'}`;
+      });
+      el.querySelector('#aSave').addEventListener('click', () => {
+        const cambios = {};
+        sel.forEach((id) => { if (!antes.has(id)) cambios[id] = f.concepto; });
+        antes.forEach((id) => { if (!sel.has(id)) cambios[id] = ''; });
+        if (Object.keys(cambios).length) asignar(cambios);
+        closeSheet();
+        toast('Pagos guardados ✿');
+      });
+    });
+  }
+
+  $('#moneyBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fx]');
+    if (!b) return;
+    const { fx, n } = b.dataset;
+    if (fx === 'nuevo') openFijo(null);
+    if (fx === 'editar') openFijo(fijoOf(n));
+    if (fx === 'asignar') openAsignar(fijoOf(n));
+    if (fx === 'quitar' && fijosListo() && confirm('¿Quitar este pago del gasto fijo? La transacción no se borra.')) asignar({ [b.dataset.id]: '' });
+    if (fx === 'year') { state.fijoYear += Number(b.dataset.k); renderMoney(); }
+    if (fx === 'toggle') {
+      if (!state.fijoOpen.delete(n)) state.fijoOpen.add(n);
+      renderMoney();
+    }
+  });
+
+  // Al elegir un gasto fijo en un registro nuevo, llena lo que esté vacío
+  $('#fijoSel').addEventListener('change', () => {
+    const f = fijoOf($('#fijoSel').value);
+    if (!f) return;
+    if (!$('#monto').value) $('#monto').value = f.monto;
+    if (!$('#concepto').value.trim()) $('#concepto').value = f.concepto;
+    if (!state.catManual && catOf(f.categoria)) { state.categoria = f.categoria; state.catManual = true; $('#catHint').textContent = ''; }
+    renderCats();
+    renderConcepts();
+    renderSaveBtn();
+  });
 
   function convertToAtm() {
     const m = state.movs.find((x) => x.id === state.editingId);
