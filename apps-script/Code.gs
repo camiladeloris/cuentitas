@@ -19,7 +19,7 @@ const SHEETS = {
   fij: 'Gastos fijos',
 };
 
-const HEADERS = ['ID', 'Fecha', 'Tipo', 'Monto', 'Método', 'Concepto', 'Categoría', 'Notas', 'Origen', 'Estado', 'Referencia', 'Creado', 'Comercio', 'Gasto fijo'];
+const HEADERS = ['ID', 'Fecha', 'Tipo', 'Monto', 'Método', 'Concepto', 'Categoría', 'Notas', 'Origen', 'Estado', 'Referencia', 'Creado', 'Comercio', 'Gasto fijo', 'Meses'];
 const COL = {};
 HEADERS.forEach((h, i) => (COL[h] = i));
 
@@ -41,7 +41,7 @@ const CATEGORIAS = [
 ];
 
 const CTA_HEADERS = ['Nombre', 'Tipo', 'Emoji', 'Color', 'Meta', 'Saldo', 'Límite', 'Pago sin intereses', 'Pago mínimo', 'Día de corte', 'Día de pago', 'Corte capturado', 'Pagos base'];
-const VERSION = 6; // la app la usa para saber si este script está al día
+const VERSION = 7; // la app la usa para saber si este script está al día
 const TRA_HEADERS = ['ID', 'Fecha', 'Monto', 'Desde', 'Hacia', 'Nota', 'Creado'];
 const FIJ_HEADERS = ['Concepto', 'Categoría', 'Cantidad al mes', 'Notas', 'Último pago', 'Pagado este año', 'Día de pago'];
 const CUENTAS_DEFAULT = [
@@ -104,7 +104,7 @@ function setup() {
   mov.getRange('D2:D').setNumberFormat(MONEY);
   mov.getRange('L2:L').setNumberFormat('dd/mm/yyyy hh:mm');
   mov.hideColumns(COL['ID'] + 1);
-  [0, 95, 80, 95, 85, 200, 140, 220, 80, 100, 110, 130, 220, 140].forEach((w, i) => w && mov.setColumnWidth(i + 1, w));
+  [0, 95, 80, 95, 85, 200, 140, 220, 80, 100, 110, 130, 220, 140, 70].forEach((w, i) => w && mov.setColumnWidth(i + 1, w));
 
   const list = (vals) => SpreadsheetApp.newDataValidation().requireValueInList(vals, true).setAllowInvalid(true).build();
   mov.getRange('C2:C').setDataValidation(list(['Gasto', 'Ingreso']));
@@ -188,7 +188,7 @@ function buildResumenMensual_(ss, cats) {
   finishTable_(sh, 5, 17, n, `=AND(YEAR(TODAY())=$B$2,MONTH(TODAY())=MONTH($A5))`, 'D');
   sh.setColumnWidth(1, 110);
 
-  addBudgetRule_(sh, 18, 5, 16, 8, n);
+  addBudgetRule_(sh, 18, 5, 16, 8, n, '$A5', 'EOMONTH($A5,0)');
   const chart = sh
     .newChart()
     .setChartType(Charts.ChartType.COLUMN)
@@ -253,7 +253,7 @@ function buildResumenQuincenal_(ss, cats) {
   sh.getRange('B5:C28').setNumberFormat('dd/mm/yyyy').setFontColor('#9A7F8B');
   sh.getRange(5, 4, 25, n - 3).setNumberFormat(MONEY);
   finishTable_(sh, 5, 29, n, `=AND(TODAY()>=$B5,TODAY()<=$C5)`, 'F');
-  addBudgetRule_(sh, 30, 5, 28, 10, n);
+  addBudgetRule_(sh, 30, 5, 28, 10, n, '$B5', '$C5');
   sh.setColumnWidth(1, 110);
 }
 
@@ -323,6 +323,7 @@ function update_(ss, d) {
   if (!d.referencia) row[COL['Referencia']] = current[COL['Referencia']];
   if (!d.comercio) row[COL['Comercio']] = current[COL['Comercio']];
   if (d.fijo === undefined) row[COL['Gasto fijo']] = current[COL['Gasto fijo']];
+  if (d.meses === undefined) row[COL['Meses']] = current[COL['Meses']];
   sh.getRange(r, 1, 1, HEADERS.length).setValues([row]);
   return d.id;
 }
@@ -353,6 +354,7 @@ function rowFrom_(ss, d, id, origen, creado) {
   row[COL['Referencia']] = safe_(d.referencia);
   row[COL['Comercio']] = safe_(d.comercio);
   row[COL['Gasto fijo']] = d.tipo === 'Ingreso' ? '' : safe_(d.fijo);
+  row[COL['Meses']] = d.tipo !== 'Ingreso' && d.metodo === 'Crédito' && Number(d.meses) > 1 ? Number(d.meses) : '';
   row[COL['Creado']] = creado;
   return row;
 }
@@ -386,6 +388,7 @@ function list_(ss) {
       creado: fmt(v[COL['Creado']], "yyyy-MM-dd'T'HH:mm:ss"),
       comercio: v[COL['Comercio']] || '',
       fijo: String(v[COL['Gasto fijo']] || ''),
+      meses: Number(v[COL['Meses']]) || 0,
     });
   });
   return out;
@@ -446,7 +449,7 @@ function diaPago_(finDeMes) {
 
 function refs_() {
   const m = `'${SHEETS.mov}'!`;
-  return { fecha: `${m}$B:$B`, tipo: `${m}$C:$C`, monto: `${m}$D:$D`, metodo: `${m}$E:$E`, cat: `${m}$G:$G` };
+  return { fecha: `${m}$B:$B`, tipo: `${m}$C:$C`, monto: `${m}$D:$D`, metodo: `${m}$E:$E`, cat: `${m}$G:$G`, fijo: `${m}$N:$N`, meses: `${m}$O:$O` };
 }
 
 function totalRow_(sh, row, n, from, to, firstSumCol) {
@@ -522,6 +525,7 @@ function importarBanamex() {
     const props = PropertiesService.getScriptProperties();
     const vistos = JSON.parse(props.getProperty('BNMX_REFS') || '[]');
     const refs = new Set(rows.map((r) => String(r[COL['Referencia']])).filter(Boolean).concat(vistos));
+    const fijos = fijos_(ss);
     let nuevos = 0;
 
     GmailApp.search(BANAMEX_BUSQUEDA, 0, 50).forEach((thread) => {
@@ -565,6 +569,7 @@ function importarBanamex() {
           notas: notas,
           referencia: ref,
           comercio: op.comercio,
+          fijo: op.ingreso ? '' : fijoPara_(fijos, rows, op.comercio, op.monto),
         };
         const row = rowFrom_(ss, d, Utilities.getUuid().slice(0, 12), 'Correo', new Date());
         if (posibleDuplicado) row[COL['Estado']] = 'Por revisar';
@@ -636,6 +641,16 @@ function htmlToText_(html) {
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .join('\n');
+}
+
+// ¿Es el pago de un gasto fijo? Por el nombre, o porque ya asignaste antes ese comercio, y con un monto parecido.
+function fijoPara_(fijos, rows, comercio, monto) {
+  if (!comercio) return '';
+  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const parecido = (f) => Math.abs(monto - f.monto) <= f.monto * 0.25;
+  const previos = rows.filter((r) => r[COL['Comercio']] === comercio && r[COL['Gasto fijo']]).map((r) => r[COL['Gasto fijo']]);
+  const f = fijos.find((x) => previos.includes(x.concepto) && parecido(x)) || fijos.find((x) => norm(comercio).includes(norm(x.concepto)) && parecido(x));
+  return f ? f.concepto : '';
 }
 
 // Busca el último movimiento completo con el mismo comercio para reutilizar concepto y categoría.
@@ -823,16 +838,19 @@ function budgetRow_(sh, row, firstCatCol, n, mult, label, from, to) {
     vals[c - 1] = `=IFERROR(INDEX('${SHEETS.cat}'!$E:$E,MATCH(${L}$4,'${SHEETS.cat}'!$B:$B,0))*${mult},0)`;
   }
   sh.getRange(row, 1, 1, n).setValues([vals]).setFontColor('#9A7F8B').setFontStyle('italic').setNumberFormat(MONEY);
-  sh.getRange(row, 1).setNumberFormat('@');
+  sh.getRange(row, 1).setNumberFormat('@').setNote('Es para el día a día: no incluye gastos fijos ni compras a meses.');
 }
 
-// Pinta de rojo las celdas donde te pasaste del presupuesto.
-function addBudgetRule_(sh, budgetRow, from, to, firstCatCol, n) {
+// Pinta de rojo las celdas donde te pasaste del presupuesto (sin contar gastos fijos ni compras a meses).
+function addBudgetRule_(sh, budgetRow, from, to, firstCatCol, n, ini, fin) {
   if (n < firstCatCol) return;
   const L = colLetter_(firstCatCol);
   const range = sh.getRange(from, firstCatCol, to - from + 1, n - firstCatCol + 1);
+  const R = refs_();
+  const I = (ref) => `INDIRECT("${ref}")`; // el formato condicional solo ve otras pestañas con INDIRECT
+  const gasto = `SUMIFS(${I(R.monto)},${I(R.tipo)},"Gasto",${I(R.cat)},${L}$4,${I(R.fecha)},">="&${ini},${I(R.fecha)},"<="&${fin},${I(R.fijo)},"",${I(R.meses)},"")`;
   const rule = SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied(`=AND(${L}$${budgetRow}>0,${L}${from}>${L}$${budgetRow})`)
+    .whenFormulaSatisfied(`=AND(${L}$${budgetRow}>0,${gasto}>${L}$${budgetRow})`)
     .setBackground('#FBE4E8')
     .setFontColor('#C24D6A')
     .setRanges([range])

@@ -356,6 +356,9 @@
   .pick { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
   .pick input { width: 22px; height: 22px; flex: none; accent-color: var(--pink-500); }
   .pick .mid { flex: 1; min-width: 0; }
+  .cc-rows .tot { border-top: 2px solid var(--pink-100); font-size: 16px; font-weight: 700; } .cc-rows .tot span { color: var(--ink); }
+  .cc-rows > div:first-child { border-top: 0; }
+  .plan .cc-rows { margin-top: 0; }
   .pick .s { font-size: 13px; color: var(--muted); }
   select.text { padding-right: 36px; background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23B34D76' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 14px center; }
 
@@ -402,6 +405,13 @@
     <div class="field">
       <span class="label">¿Cómo pagaste?</span>
       <div class="chips" id="metodoChips"></div>
+    </div>
+
+    <div class="field" id="mesesField" hidden>
+      <label class="label" for="mesesSel">¿A meses?</label>
+      <select class="text" id="mesesSel"></select>
+      <div class="budget-hint" id="mesesHint" hidden></div>
+      <label class="pick" id="yaField" style="border:0"><input type="checkbox" id="yaSaldo"><span class="mid">Ya está incluida en el saldo de mi tarjeta<div class="s">Márcalo si es una compra anterior, para no sumarla dos veces a tu deuda</div></span></label>
     </div>
 
     <div class="field">
@@ -647,6 +657,7 @@
     tras: LS.get('tras', []),
     fijos: LS.get('fijos', []),
     fijosOk: LS.get('fijosOk', false),
+    ver: LS.get('ver', 0),
     fijoOpen: new Set(),
     catOpen: new Set(LS.get('catOpen', [])),
     fijoYear: new Date().getFullYear(),
@@ -659,7 +670,7 @@
   };
   const cfg = () => ({ url: LS.get('url', ''), token: LS.get('token', '') });
   const isDemo = () => !cfg().url;
-  const persist = () => { LS.set('movs', state.movs); LS.set('queue', state.queue); LS.set('cats', state.cats); LS.set('cuentas', state.cuentas); LS.set('tras', state.tras); LS.set('fijos', state.fijos); LS.set('fijosOk', state.fijosOk); };
+  const persist = () => { LS.set('movs', state.movs); LS.set('queue', state.queue); LS.set('cats', state.cats); LS.set('cuentas', state.cuentas); LS.set('tras', state.tras); LS.set('fijos', state.fijos); LS.set('fijosOk', state.fijosOk); LS.set('ver', state.ver); };
   const catOf = (name) => state.cats.find((c) => c.nombre === name);
   const isPending = (m) => !(m.concepto && m.categoria);
   const pendingIds = () => new Set(state.queue.map((q) => q.data.id));
@@ -725,7 +736,8 @@
     if (j.categorias && j.categorias.length) state.cats = j.categorias;
     if (j.cuentas && j.cuentas.length) state.cuentas = j.cuentas;
     if (j.traspasos) state.tras = j.traspasos;
-    state.fijosOk = (j.version || 0) >= 6;
+    state.ver = j.version || 0;
+    state.fijosOk = state.ver >= 6;
     if (j.gastosFijos) state.fijos = j.gastosFijos;
   }
 
@@ -752,6 +764,27 @@
     $('#metodoChips').innerHTML = opts
       .map((m) => `<button type="button" class="chip${state.metodo === m.v ? ' on' : ''}" data-v="${m.v}"><span class="e">${m.e}</span>${m.v}</button>`)
       .join('');
+    renderMeses();
+  }
+
+  function renderMeses(value) {
+    const sel = $('#mesesSel');
+    const n = value === undefined ? Number(sel.value) || 0 : value;
+    const ops = [2, 3, 6, 9, 10, 12, 13, 15, 18, 20, 24, 36, 48];
+    if (n > 1 && !ops.includes(n)) ops.push(n);
+    sel.innerHTML = '<option value="">No, de contado</option>' + ops.sort((a, b) => a - b).map((x) => `<option value="${x}">${x} meses</option>`).join('');
+    sel.value = n > 1 ? String(n) : '';
+    const credito = state.tipo === 'Gasto' && state.metodo === 'Crédito';
+    const c = tarjeta();
+    $('#mesesField').hidden = !credito;
+    $('#yaField').hidden = !!state.editingId || !(c && (c.limite || c.corteDia || c.pagoSinInt));
+    const monto = parseAmount($('#monto').value);
+    const hint = $('#mesesHint');
+    hint.hidden = !(credito && n > 1 && monto > 0);
+    if (!hint.hidden) {
+      const pl = infoPlazos({ tipo: 'Gasto', metodo: 'Crédito', monto, meses: n, fecha: $('#fecha').value || today() });
+      hint.innerHTML = `<b>${fmt(pl.cuota)}</b> al mes, de ${mesDe(pl.fecha(0))} a ${mesDe(pl.fecha(n - 1))}`;
+    }
   }
 
   function renderCats() {
@@ -798,6 +831,8 @@
     }
     state.categoria = hit && catOf(hit) ? hit : null;
     $('#catHint').textContent = state.categoria ? '· sugerida ✨' : '';
+    const fx = !state.editingId && state.tipo === 'Gasto' && k && state.fijos.find((f) => norm(f.concepto) === k);
+    if (fx && !$('#fijoSel').value) $('#fijoSel').value = fx.concepto;
     renderCats();
     renderSaveBtn();
   }
@@ -822,6 +857,8 @@
     $('#concepto').value = '';
     $('#notas').value = '';
     $('#fijoSel').value = '';
+    $('#mesesSel').value = '';
+    $('#yaSaldo').checked = false;
     $('#fecha').value = today();
     $('#notaField').hidden = true;
     $('#addNoteBtn').hidden = false;
@@ -851,6 +888,7 @@
     $('#notas').value = m.notas || '';
     renderFijoSel(m.fijo || '');
     $('#fecha').value = m.fecha || today();
+    renderMeses(Number(m.meses) || 0);
     $('#notaField').hidden = !m.notas;
     $('#addNoteBtn').hidden = !!m.notas;
     $('#catHint').textContent = '';
@@ -874,6 +912,9 @@
     const monto = parseAmount($('#monto').value);
     if (!monto || monto <= 0) { toast('Escribe el monto 💸'); $('#monto').focus(); return; }
     if (!state.metodo) { toast(state.tipo === 'Ingreso' ? '¿A dónde llegó el dinero?' : '¿Cómo pagaste?'); return; }
+    const credito = state.tipo === 'Gasto' && state.metodo === 'Crédito';
+    const meses = credito ? Number($('#mesesSel').value) || 0 : 0;
+    if (meses && !isDemo() && state.ver < 7) { toast('Primero actualiza Code.gs en Apps Script'); return; }
 
     const editing = state.editingId ? state.movs.find((m) => m.id === state.editingId) : null;
     const mov = {
@@ -888,6 +929,7 @@
       origen: editing ? editing.origen || 'App' : 'App',
       comercio: editing ? editing.comercio || '' : '',
       fijo: state.tipo === 'Gasto' ? $('#fijoSel').value : '',
+      meses,
       creado: editing ? editing.creado : new Date().toISOString(),
     };
     mov.estado = isPending(mov) ? 'Por revisar' : 'Completo';
@@ -896,6 +938,10 @@
     else state.movs.unshift(mov);
     persist();
     enqueue(editing ? 'update' : 'add', mov);
+    // La compra ya venía en el saldo capturado: se compensa para no contar la deuda dos veces
+    if (!editing && credito && !$('#yaField').hidden && $('#yaSaldo').checked) {
+      addTraspaso({ id: uid(), fecha: today(), monto, desde: 'Ajuste', hacia: 'Crédito', nota: `${mov.concepto || 'Compra'}: ya estaba en el saldo`, creado: new Date().toISOString() });
+    }
 
     toast(editing ? 'Cambios guardados ✿' : mov.estado === 'Por revisar' ? 'Guardado · complétalo después 🩷' : `${state.tipo} guardado ✿`);
     const wasEditing = !!editing;
@@ -920,7 +966,7 @@
   function itemHTML(m, unsynced) {
     const c = catOf(m.categoria);
     const inc = m.tipo === 'Ingreso';
-    const sub = [m.categoria || 'Sin categoría', m.metodo].filter(Boolean).join(' · ');
+    const sub = [m.categoria || 'Sin categoría', m.metodo, mesesDe(m) ? `${m.meses} meses` : ''].filter(Boolean).join(' · ');
     return `<button type="button" class="item" data-id="${esc(m.id)}">
       <span class="e" style="background:${c ? esc(c.color) : 'var(--pink-50)'}">${c ? esc(c.emoji) : '🩷'}</span>
       <span class="mid">
@@ -947,7 +993,7 @@
     let rows = state.listFilter === 'revisar' ? pend : words.length ? state.movs : state.movs.filter((m) => (m.fecha || '').startsWith(state.month));
     if (words.length) rows = rows.filter((m) => {
       const [y, mo, d] = (m.fecha || '').split('-');
-      const txt = norm([m.concepto, m.comercio, m.categoria, m.metodo, m.notas, m.fijo, m.tipo, m.monto, fmt(m.monto), `${+d} ${MESES[mo - 1]} ${y}`].join(' '));
+      const txt = norm([m.concepto, m.comercio, m.categoria, m.metodo, m.notas, m.fijo, m.tipo, m.monto, fmt(m.monto), mesesDe(m) ? `${m.meses} meses` : '', `${+d} ${MESES[mo - 1]} ${y}`].join(' '));
       return words.every((w) => txt.includes(w));
     });
     const unsynced = pendingIds();
@@ -1032,7 +1078,7 @@
     const mets = ['Débito', 'Crédito', 'Efectivo'].map((k) => [k, t.byMet[k] || 0]).filter(([, v]) => v > 0);
 
     if (!rows.length) {
-      $('#sumBody').innerHTML = `<div class="empty"><div class="big">📊</div>Sin movimientos en este periodo.</div>` + budgetCard(t, state.period);
+      $('#sumBody').innerHTML = `<div class="empty"><div class="big">📊</div>Sin movimientos en este periodo.</div>` + planHTML(t) + budgetCard(totals(rows.filter(diaADia)), state.period);
       return;
     }
 
@@ -1047,14 +1093,15 @@
         <div class="card kpi"><div class="k">Gastos</div><div class="v out">${fmt(t.gas)}</div>${compare ? `<div class="sub">${compare}</div>` : ''}</div>
       </div>
 
+      ${planHTML(t)}
+      ${budgetCard(totals(rows.filter(diaADia)), state.period)}
+
       ${mets.length ? `
       <div class="section-title">¿Con qué pagaste?</div>
       <div class="card">
         <div class="methods">${mets.map(([k, v]) => `<div style="width:${(v / t.gas) * 100}%;background:${METHOD_COLORS[k]}"></div>`).join('')}</div>
         <div class="legend">${mets.map(([k, v]) => `<span><i style="background:${METHOD_COLORS[k]}"></i>${k} <b>${fmt(v)}</b></span>`).join('')}</div>
       </div>` : ''}
-
-      ${budgetCard(t, state.period)}
 
       ${cats.length ? `
       <div class="section-title">Gastos por categoría</div>
@@ -1069,6 +1116,54 @@
         }).join('')}
       </div>` : ''}
     `;
+  }
+
+  /* Plan de la quincena: ingresos − gastos fijos − presupuesto − tarjeta */
+  const enQ = (fecha, month, period) => (fecha || '').startsWith(month) && (period === 'mes' || (Number(fecha.slice(8, 10)) <= 15 ? 'q1' : 'q2') === period);
+  // Día a día = lo que sí se compara contra el presupuesto (sin gastos fijos ni compras a meses)
+  const diaADia = (m) => m.tipo !== 'Ingreso' && !m.fijo && !mesesDe(m);
+
+  function planHTML(t) {
+    const { month, period } = state;
+    const [y, mo] = month.split('-').map(Number);
+    const pasado = (period === 'q1' ? new Date(y, mo - 1, 15) : new Date(y, mo, 0)) < hoy();
+    const todos = state.fijos.map((f) => {
+      const pagos = pagosDe(f.concepto).filter((m) => (m.fecha || '').startsWith(month));
+      const dia = f.dia || (pagos.length ? Number(pagos[0].fecha.slice(8, 10)) : 0);
+      return { f, pagos, dia, q: dia ? (dia <= 15 ? 'q1' : 'q2') : '', monto: pagos.length ? suma(pagos) : f.monto };
+    }).filter((x) => !pasado || x.pagos.length);
+    const fijos = todos.filter((x) => period === 'mes' || x.q === period).sort((a, b) => (a.dia || 99) - (b.dia || 99));
+    const sinFecha = period === 'mes' ? [] : todos.filter((x) => !x.q);
+
+    const vars = state.movs.filter((m) => diaADia(m) && enQ(m.fecha, month, period));
+    const gastado = r2(suma(vars));
+    const efectivo = r2(suma(vars.filter((m) => m.metodo !== 'Crédito')));
+    const pres = state.cats.reduce((s, c) => s + (c.tipo === 'Gasto' ? Number(c.presupuesto) || 0 : 0), 0) * (period === 'mes' ? 2 : 1);
+    const cc = pagoTarjetaEn(month, period, pasado);
+    if (pasado ? !t.ing && !vars.length && !todos.length && !cc : !state.fijos.length && !pres && !cc) return '';
+
+    const totF = r2(suma(fijos));
+    const diario = pasado ? efectivo : Math.max(pres, efectivo);
+    const sale = r2(totF + diario + (cc ? cc.monto : 0));
+    const queda = r2(t.ing - sale);
+    const np = fijos.filter((x) => x.pagos.length).length;
+    const row = (l, v, sub = '', cls = '') => `<div><span>${l}</span><b>${v}${sub ? `<small class="${cls}">${sub}</small>` : ''}</b></div>`;
+    const word = period === 'mes' ? 'del mes' : 'de la quincena';
+    return `<div class="section-title">Plan ${word}</div>
+      <div class="card plan"><div class="cc-rows">
+        ${row('Ingresos', fmt(t.ing), t.ing || pasado ? '' : 'Aún no registras')}
+        ${row('Gastos fijos', '−' + fmt(totF), fijos.length ? `${np} de ${fijos.length} pagado${fijos.length === 1 ? '' : 's'}` : '')}
+        ${pres && !pasado ? row('Presupuesto', '−' + fmt(diario), gastado > pres ? `Te pasaste ${fmt(gastado - pres)}` : `Llevas ${fmt(gastado)}`, gastado > pres ? 'over' : '')
+          : row('Gastos del día a día', '−' + fmt(diario), gastado > efectivo ? `y ${fmt(gastado - efectivo)} con crédito` : '')}
+        ${cc ? row('Pago de tarjeta', '−' + fmt(cc.monto), cc.nota) : ''}
+        <div class="tot"><span>${t.ing ? (pasado ? 'Te quedó' : 'Te queda') : pasado ? 'Salió' : 'Necesitas'}</span><b class="${t.ing ? (queda < 0 ? 'over' : 'paid') : ''}">${t.ing ? (queda < 0 ? '−' : '') + fmt(Math.abs(queda)) : fmt(sale)}</b></div>
+      </div></div>
+      ${fijos.length ? `<div class="section-title">Gastos fijos ${word}</div>
+      <div class="card plan"><div class="cc-rows">${fijos.map((x) => {
+        const c = catOf(x.f.categoria);
+        return row(`${c ? esc(c.emoji) + ' ' : ''}${esc(x.f.concepto)}`, fmt(x.monto), x.pagos.length ? `Pagado el ${fechaCorta(x.pagos[0].fecha)}` : x.dia ? `Día ${x.dia}` : 'Sin fecha', x.pagos.length ? 'paid' : '');
+      }).join('')}</div></div>` : ''}
+      ${sinFecha.length ? `<div class="nudge">${sinFecha.map((x) => esc(x.f.concepto)).join(', ')} no ${sinFecha.length === 1 ? 'tiene' : 'tienen'} fecha de pago, así que no ${sinFecha.length === 1 ? 'entra' : 'entran'} en ninguna quincena. Pónsela en <b>Dinero → Fijos → Editar</b>.</div>` : ''}`;
   }
 
   // Oscurece un poco los pasteles para que las barras se lean bien sobre fondo claro
@@ -1166,6 +1261,7 @@
     const b = e.target.closest('.chip'); if (!b) return;
     state.metodo = b.dataset.v;
     renderMetodos();
+    renderBudgetHint();
   });
   $('#catGrid').addEventListener('click', (e) => {
     const b = e.target.closest('.cat'); if (!b) return;
@@ -1367,10 +1463,11 @@
 
   function openBudgets() {
     const gastos = state.cats.filter((c) => c.tipo === 'Gasto');
+    const fijoCat = (n) => suma(state.fijos.filter((f) => f.categoria === n));
     openSheet('Presupuestos', `
-      <p class="muted">Lo máximo que quieres gastar en cada categoría <b>por quincena</b>. El del mes es el doble. Déjalo vacío si no quieres límite.</p>
+      <p class="muted">Lo máximo que quieres gastar en cada categoría <b>por quincena</b>, sin contar gastos fijos ni compras a meses: esos van aparte. Déjalo vacío si no quieres límite.</p>
       <div>${gastos.map((c, i) => `<label class="budget-row">
-        <span class="e" style="background:${esc(c.color)}">${esc(c.emoji)}</span><span class="n">${esc(c.nombre)}</span>
+        <span class="e" style="background:${esc(c.color)}">${esc(c.emoji)}</span><span class="n">${esc(c.nombre)}${fijoCat(c.nombre) ? `<div class="b-sub" style="margin:0">+ ${fmt(fijoCat(c.nombre))} de fijos al mes</div>` : ''}</span>
         <span class="money-in">$<input class="money" inputmode="decimal" data-i="${i}" value="${c.presupuesto || ''}" placeholder="—"></span></label>`).join('')}</div>
       <div class="budget-sum"><span>Total por quincena</span><span id="bTotal"></span></div>
       <button type="button" class="primary" id="bSave">Guardar presupuestos</button>
@@ -1399,11 +1496,12 @@
       return;
     }
     const c = state.tipo === 'Gasto' && catOf(state.categoria);
-    if (!c || !(Number(c.presupuesto) > 0)) { el.hidden = true; return; }
+    const aparte = $('#fijoSel').value || (state.metodo === 'Crédito' && Number($('#mesesSel').value) > 1);
+    if (!c || aparte || !(Number(c.presupuesto) > 0)) { el.hidden = true; return; }
     const f = $('#fecha').value || today();
     const q = Number(f.slice(8, 10)) <= 15 ? 'q1' : 'q2';
     const spent = state.movs
-      .filter((m) => m.tipo === 'Gasto' && m.categoria === c.nombre && m.id !== state.editingId && inPeriod(m, f.slice(0, 7), q))
+      .filter((m) => diaADia(m) && m.categoria === c.nombre && m.id !== state.editingId && inPeriod(m, f.slice(0, 7), q))
       .reduce((s, m) => s + m.monto, 0);
     const left = c.presupuesto - spent;
     el.hidden = false;
@@ -1561,12 +1659,97 @@
           ${c.limite ? row('Crédito disponible', `${fmt(t.disponible)}<small>de ${fmt(c.limite)}</small>`, t.disponible < 0 ? 'over' : '') : ''}
           ${t.viejo ? '' : row('Para no generar intereses', monto(c.pagoSinInt, t.sinInt), c.pagoSinInt && !t.sinInt ? 'paid' : '') + (c.pagoMin ? row('Pago mínimo', monto(c.pagoMin, t.min), t.min ? '' : 'paid') : '')}
           ${t.vence && !t.viejo ? row('Fecha de pago', `${fecha(t.vence)}<small>${cuando(n)}</small>`, !t.sinInt ? '' : n < 0 ? 'over' : n <= 7 ? 'warn' : '') : ''}
-          ${c.corteDia ? row('Próximo corte', fecha(proxima(c.corteDia))) : ''}
+          ${c.corteDia ? row('Próximo corte', fecha(proxima(c.corteDia)) + (cargosEn(proxima(c.corteDia)) ? `<small>llevas ${fmt(cargosEn(proxima(c.corteDia)))} por pagar</small>` : '')) : ''}
         </div>` : '<div class="nudge">Toca <b>Editar</b> y copia los datos de tu tarjeta: saldo, crédito disponible, pagos y fechas.</div>'}
         ${t.viejo ? `<div class="nudge">Tu tarjeta ya tuvo un corte nuevo. Toca <b>Editar</b> y pon el pago para no generar intereses de este mes.</div>` : ''}
         <div class="row-actions"><button type="button" class="ghost" data-cc="pagar">Pagar tarjeta</button><button type="button" class="ghost" data-cc="editar">Editar</button></div>
       </div>
-      <p class="tip">Lo que gastas con crédito se suma aquí solo. Pagar la tarjeta baja tu débito y no cuenta como otro gasto.</p>`;
+      <p class="tip">Lo que gastas con crédito se suma aquí solo. Pagar la tarjeta baja tu débito y no cuenta como otro gasto.</p>
+      ${mesesHTML()}`;
+  }
+
+  /* Compras a meses: cada mensualidad se cobra en un corte de la tarjeta */
+  const mesesDe = (m) => (m.tipo !== 'Ingreso' && m.metodo === 'Crédito' && Number(m.meses) > 1 ? Number(m.meses) : 0);
+  const mesDe = (d) => MESES[d.getMonth()] + (d.getFullYear() === hoy().getFullYear() ? '' : ' ' + d.getFullYear());
+  function corteDe(fecha) { // el corte en el que entra una compra
+    const d = parseD(fecha);
+    const dia = (tarjeta() || {}).corteDia;
+    if (!dia) return enMes(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const k = enMes(d.getFullYear(), d.getMonth(), dia);
+    return k >= d ? k : enMes(d.getFullYear(), d.getMonth() + 1, dia);
+  }
+  function infoPlazos(m) {
+    const n = mesesDe(m);
+    const k = corteDe(m.fecha);
+    const dia = (tarjeta() || {}).corteDia || parseD(m.fecha).getDate();
+    const cuota = r2(m.monto / n);
+    const fecha = (i) => enMes(k.getFullYear(), k.getMonth() + i, dia);
+    const pago = (i) => (i === n - 1 ? r2(m.monto - cuota * (n - 1)) : cuota);
+    let van = 0;
+    while (van < n && fecha(van) < hoy()) van++;
+    return { n, cuota, fecha, pago, van, falta: van === n ? 0 : r2(m.monto - cuota * van) };
+  }
+  function cargosEn(corte, soloMeses) { // lo registrado que se cobra en ese corte
+    const k = dstr(corte);
+    return r2(state.movs.reduce((s, m) => {
+      if (m.tipo === 'Ingreso' || m.metodo !== 'Crédito' || !m.fecha) return s;
+      if (!mesesDe(m)) return s + (!soloMeses && dstr(corteDe(m.fecha)) === k ? m.monto : 0);
+      const p = infoPlazos(m);
+      for (let i = 0; i < p.n; i++) if (dstr(p.fecha(i)) === k) return s + p.pago(i);
+      return s;
+    }, 0));
+  }
+  const venceDe = (k, dia) => { const v = enMes(k.getFullYear(), k.getMonth(), dia); return v > k ? v : enMes(k.getFullYear(), k.getMonth() + 1, dia); };
+  // Lo que toca pagar de la tarjeta en un periodo: el dato del banco si ya lo capturaste, o un estimado
+  function pagoTarjetaEn(month, period, pasado) {
+    const c = tarjeta();
+    if (!c) return null;
+    if (pasado) {
+      const x = r2(state.tras.reduce((s, t) => s + (t.hacia === c.nombre && t.desde !== 'Ajuste' && enQ(t.fecha, month, period) ? t.monto : 0), 0));
+      return x ? { monto: x, nota: '' } : null;
+    }
+    if (!c.corteDia || !c.pagoDia) return null;
+    const [y, mo] = month.split('-').map(Number);
+    for (const i of [-1, 0]) {
+      const k = enMes(y, mo - 1 + i, c.corteDia);
+      const v = venceDe(k, c.pagoDia);
+      if (!enQ(dstr(v), month, period)) continue;
+      const cuandoV = `${v.getDate()} de ${MESES[v.getMonth()]}`;
+      if (dstr(k) === c.corteAl) {
+        if (!c.pagoSinInt) return null;
+        const falta = infoTarjeta(c, 0).sinInt;
+        return { monto: c.pagoSinInt, nota: falta ? cuandoV + (falta < c.pagoSinInt ? ` · faltan ${fmt(falta)}` : '') : 'Pagado ✓' };
+      }
+      const est = cargosEn(k);
+      return est ? { monto: est, nota: `${cuandoV} · estimado` } : null;
+    }
+    return null;
+  }
+
+  function mesesHTML() {
+    const lista = state.movs.filter((m) => mesesDe(m) && m.fecha).map((m) => ({ m, p: infoPlazos(m) }));
+    const vivas = lista.filter((x) => x.p.falta > 0).sort((a, b) => a.p.fecha(a.p.n - 1) - b.p.fecha(b.p.n - 1));
+    const cortes = new Map();
+    vivas.forEach(({ p }) => { for (let i = p.van; i < p.n; i++) { const d = p.fecha(i); const k = ym(d); cortes.set(k, r2((cortes.get(k) || 0) + p.pago(i))); } });
+    const prox = [...cortes.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const falta = r2(vivas.reduce((s, x) => s + x.p.falta, 0));
+    const fin = lista.length - vivas.length;
+    return `<div class="section-title">Compras a meses</div>
+      ${vivas.length ? `<div class="card plan"><div class="cc-rows">
+        <div class="tot" style="border:0"><span>Te falta pagar</span><b>${fmt(falta)}</b></div>
+        ${prox.slice(0, 6).map(([k, v]) => `<div><span>Corte de ${monthLabel(k)}</span><b>${fmt(v)}</b></div>`).join('')}
+        ${prox.length > 6 ? `<div><span>Después, hasta ${monthLabel(prox[prox.length - 1][0])}</span><b>${fmt(r2(prox.slice(6).reduce((s, x) => s + x[1], 0)))}</b></div>` : ''}
+      </div></div>` : `<div class="card empty-small">Registra aquí lo que compres a meses y verás cuánto te toca cada mes.</div>`}
+      ${vivas.map(({ m, p }) => {
+        const c = catOf(m.categoria);
+        return `<button type="button" class="card goal" data-msi="${esc(m.id)}">
+          <div class="goal-top"><span class="e" style="background:${c ? esc(c.color) : 'var(--pink-50)'}">${c ? esc(c.emoji) : '🩷'}</span>
+            <span class="mid"><div class="t">${esc(m.concepto || 'Sin concepto')}</div><div class="s">${p.van ? `Van ${p.van} de ${p.n}` : `${p.n} meses, empieza en ${mesDe(p.fecha(0))}`} · faltan ${fmt(p.falta)}</div></span>
+            <span class="amt">${fmt(p.cuota)}<div class="s" style="font-weight:400;text-align:right">al mes</div></span></div>
+          <div class="track"><div class="fill" style="width:${(p.van / p.n) * 100}%"></div></div></button>`;
+      }).join('')}
+      <button type="button" class="ghost wide" data-msi="nueva">+ Compra a meses</button>
+      ${fin ? `<p class="tip">${fin} compra${fin === 1 ? '' : 's'} a meses ya terminada${fin === 1 ? '' : 's'} ✿</p>` : ''}`;
   }
 
   function openTarjeta() {
@@ -1607,6 +1790,18 @@
   }
   const diasOpts = (v) => '<option value="">Sin fecha</option>' + Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${v === i + 1 ? ' selected' : ''}>Día ${i + 1}</option>`).join('');
 
+  $('#moneyBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-msi]');
+    if (!b) return;
+    if (b.dataset.msi !== 'nueva') { const m = state.movs.find((x) => x.id === b.dataset.msi); if (m) loadIntoForm(m); return; }
+    state.tipo = 'Gasto';
+    resetForm();
+    state.metodo = 'Crédito';
+    $('#mesesSel').value = '3';
+    renderForm();
+    showView('v-add');
+    window.scrollTo(0, 0);
+  });
   $('#moneyBody').addEventListener('click', (e) => {
     const x = e.target.closest('[data-cc]');
     if (!x) return;
@@ -1917,7 +2112,7 @@
   // Al elegir un gasto fijo en un registro nuevo, llena lo que esté vacío
   $('#fijoSel').addEventListener('change', () => {
     const f = fijoOf($('#fijoSel').value);
-    if (!f) return;
+    if (!f) { renderBudgetHint(); return; }
     if (!$('#monto').value) $('#monto').value = f.monto;
     if (!$('#concepto').value.trim()) $('#concepto').value = f.concepto;
     if (!state.catManual && catOf(f.categoria)) { state.categoria = f.categoria; state.catManual = true; $('#catHint').textContent = ''; }
@@ -1941,7 +2136,9 @@
   }
 
   $('#atmBtn').addEventListener('click', convertToAtm);
-  $('#fecha').addEventListener('change', renderBudgetHint);
+  $('#fecha').addEventListener('change', () => { renderBudgetHint(); renderMeses(); });
+  $('#mesesSel').addEventListener('change', () => { renderMeses(); renderBudgetHint(); });
+  $('#monto').addEventListener('input', () => renderMeses());
   $('#sumBody').addEventListener('click', (e) => { if (e.target.closest('[data-act=budgets]')) openBudgets(); });
   $('#catAdminSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; state.catAdminTipo = b.dataset.v; renderCatAdmin(); });
   $('#catAdmin').addEventListener('click', (e) => { const b = e.target.closest('.item'); if (!b) return; openCatEditor(state.cats.find((c) => c.nombre === b.dataset.n)); });
