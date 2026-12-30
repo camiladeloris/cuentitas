@@ -359,6 +359,18 @@
   .cc-rows .tot { border-top: 2px solid var(--pink-100); font-size: 16px; font-weight: 700; } .cc-rows .tot span { color: var(--ink); }
   .cc-rows > div:first-child { border-top: 0; }
   .plan .cc-rows { margin-top: 0; }
+  .cal { margin-top: 12px; padding: 14px 10px; }
+  .cal-g { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 12px; }
+  .cal-g > b { text-align: center; font-size: 12px; color: var(--muted); padding-bottom: 2px; }
+  .cal-d { position: relative; height: 54px; border-radius: 12px; border: 1.5px solid transparent; padding: 0; color: var(--ink); }
+  .cal-d i { position: absolute; top: 4px; left: 0; right: 0; font-style: normal; font-size: 11.5px; line-height: 1; color: var(--muted); }
+  .cal-d.has i { color: var(--ink); font-weight: 700; }
+  .cal-d .em { position: absolute; left: 0; right: 0; bottom: 6px; font-size: 21px; line-height: 1.1; white-space: nowrap; }
+  .cal-d .em.x2 { font-size: 13px; letter-spacing: -1px; bottom: 9px; }
+  .cal-d .em small { font-size: 10px; }
+  .cal-d.hoy { border-color: var(--pink-300); }
+  .cal-d.sel { border-color: var(--pink-700); }
+  .cal-d.ok::after { content: '✓'; position: absolute; top: -4px; right: -3px; width: 15px; height: 15px; border-radius: 50%; background: var(--green); color: #fff; font-size: 10px; line-height: 15px; font-weight: 700; }
   .pick .s { font-size: 13px; color: var(--muted); }
   select.text { padding-right: 36px; background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23B34D76' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 14px center; }
 
@@ -400,6 +412,11 @@
     <div class="card amount-card" id="amountCard">
       <label for="monto">¿Cuánto?</label>
       <div class="amount"><span>$</span><input id="monto" inputmode="decimal" placeholder="0" autocomplete="off" enterkeyhint="next"></div>
+    </div>
+
+    <div class="field" id="convBox" hidden>
+      <span class="label" id="convLabel"></span>
+      <div class="acc-chips" id="convChips"></div>
     </div>
 
     <div class="field">
@@ -448,7 +465,6 @@
       <button type="button" class="ghost" id="cancelEdit">Cancelar</button>
       <button type="button" class="danger" id="deleteBtn">Eliminar</button>
     </div>
-    <button type="button" class="ghost wide" id="atmBtn" hidden>🏧 Fue retiro de cajero · pasarlo a efectivo</button>
     <p class="tip" id="saveTip">¿Sin tiempo? Pon solo el monto y cómo pagaste. Lo completas después en <b>Por revisar</b>.</p>
   </section>
 
@@ -661,6 +677,9 @@
     fijoOpen: new Set(),
     catOpen: new Set(LS.get('catOpen', [])),
     fijoYear: new Date().getFullYear(),
+    fijoView: LS.get('fijoView', 'lista'),
+    calMonth: ym(new Date()),
+    calDay: 0,
     moneyTab: 'disponible',
     catAdminTipo: 'Gasto',
     month: ym(new Date()),
@@ -737,7 +756,7 @@
     if (j.cuentas && j.cuentas.length) state.cuentas = j.cuentas;
     if (j.traspasos) state.tras = j.traspasos;
     state.ver = j.version || 0;
-    state.fijosOk = state.ver >= 6;
+    state.fijosOk = state.ver >= 8;
     if (j.gastosFijos) state.fijos = j.gastosFijos;
   }
 
@@ -845,7 +864,7 @@
     btn.classList.toggle('later', later);
     $('#saveTip').hidden = !!state.editingId;
     const ed = state.editingId && state.movs.find((m) => m.id === state.editingId);
-    $('#atmBtn').hidden = !(ed && ed.tipo === 'Gasto' && ed.metodo === 'Débito');
+    renderConv(ed);
   }
 
   function resetForm() {
@@ -996,11 +1015,19 @@
       const txt = norm([m.concepto, m.comercio, m.categoria, m.metodo, m.notas, m.fijo, m.tipo, m.monto, fmt(m.monto), mesesDe(m) ? `${m.meses} meses` : '', `${+d} ${MESES[mo - 1]} ${y}`].join(' '));
       return words.every((w) => txt.includes(w));
     });
+    const tras = state.listFilter === 'revisar' ? [] : state.tras.filter((t) => {
+      if (t.desde === 'Ajuste' || t.hacia === 'Ajuste' || !t.fecha) return false;
+      if (!words.length) return t.fecha.startsWith(state.month);
+      const [y, mo, d] = t.fecha.split('-');
+      const txt = norm([traTitulo(t), t.desde, t.hacia, t.nota, t.monto, fmt(t.monto), `${+d} ${MESES[mo - 1]} ${y}`].join(' '));
+      return words.every((w) => txt.includes(w));
+    }).map((t) => ({ fecha: t.fecha, creado: t.creado, tra: t }));
+    const nTot = rows.length + tras.length;
     const unsynced = pendingIds();
     const body = $('#listBody');
     $('#v-list .month-nav').hidden = state.listFilter === 'revisar' || words.length > 0;
 
-    if (!rows.length) {
+    if (!nTot) {
       body.innerHTML = words.length
         ? `<div class="empty"><div class="big">🔍</div>No encontré nada con "${esc($('#buscar').value.trim())}".</div>`
         : state.listFilter === 'revisar'
@@ -1009,17 +1036,17 @@
       return;
     }
     const groups = new Map();
-    [...rows].sort(sortMovs).forEach((m) => {
+    [...rows, ...tras].sort(sortMovs).forEach((m) => {
       if (!groups.has(m.fecha)) groups.set(m.fecha, []);
       groups.get(m.fecha).push(m);
     });
     const tot = (t) => rows.reduce((s, m) => s + ((m.tipo === 'Ingreso') === t ? m.monto : 0), 0);
     const found = words.length
-      ? `<p class="tip">${rows.length} resultado${rows.length === 1 ? '' : 's'}${tot(false) ? ` · ${fmt(tot(false))} en gastos` : ''}${tot(true) ? ` · ${fmt(tot(true))} en ingresos` : ''}</p>` : '';
+      ? `<p class="tip">${nTot} resultado${nTot === 1 ? '' : 's'}${tot(false) ? ` · ${fmt(tot(false))} en gastos` : ''}${tot(true) ? ` · ${fmt(tot(true))} en ingresos` : ''}</p>` : '';
     body.innerHTML = found + [...groups.entries()].map(([f, ms]) => {
-      const out = ms.filter((m) => m.tipo !== 'Ingreso').reduce((s, m) => s + m.monto, 0);
+      const out = ms.filter((m) => !m.tra && m.tipo !== 'Ingreso').reduce((s, m) => s + m.monto, 0);
       return `<div class="day"><span>${esc(dayLabel(f))}</span><span>${out ? '−' + fmt(out) : ''}</span></div>
-        <div class="list">${ms.map((m) => itemHTML(m, unsynced.has(m.id))).join('')}</div>`;
+        <div class="list">${ms.map((m) => (m.tra ? traHTML(m.tra, unsynced.has(m.tra.id)) : itemHTML(m, unsynced.has(m.id)))).join('')}</div>`;
     }).join('');
   }
 
@@ -1129,7 +1156,7 @@
     const pasado = (period === 'q1' ? new Date(y, mo - 1, 15) : new Date(y, mo, 0)) < hoy();
     const todos = state.fijos.map((f) => {
       const pagos = pagosDe(f.concepto).filter((m) => (m.fecha || '').startsWith(month));
-      const dia = f.dia || (pagos.length ? Number(pagos[0].fecha.slice(8, 10)) : 0);
+      const dia = diaDe(f);
       return { f, pagos, dia, q: dia ? (dia <= 15 ? 'q1' : 'q2') : '', monto: pagos.length ? suma(pagos) : f.monto };
     }).filter((x) => !pasado || x.pagos.length);
     const fijos = todos.filter((x) => period === 'mes' || x.q === period).sort((a, b) => (a.dia || 99) - (b.dia || 99));
@@ -1160,8 +1187,7 @@
       </div></div>
       ${fijos.length ? `<div class="section-title">Gastos fijos ${word}</div>
       <div class="card plan"><div class="cc-rows">${fijos.map((x) => {
-        const c = catOf(x.f.categoria);
-        return row(`${c ? esc(c.emoji) + ' ' : ''}${esc(x.f.concepto)}`, fmt(x.monto), x.pagos.length ? `Pagado el ${fechaCorta(x.pagos[0].fecha)}` : x.dia ? `Día ${x.dia}` : 'Sin fecha', x.pagos.length ? 'paid' : '');
+        return row(`${esc(fijoEmoji(x.f))} ${esc(x.f.concepto)}`, fmt(x.monto), x.pagos.length ? `Pagado el ${fechaCorta(x.pagos[0].fecha)}` : x.dia ? `Día ${x.dia}` : 'Sin fecha', x.pagos.length ? 'paid' : '');
       }).join('')}</div></div>` : ''}
       ${sinFecha.length ? `<div class="nudge">${sinFecha.map((x) => esc(x.f.concepto)).join(', ')} no ${sinFecha.length === 1 ? 'tiene' : 'tienen'} fecha de pago, así que no ${sinFecha.length === 1 ? 'entra' : 'entran'} en ninguna quincena. Pónsela en <b>Dinero → Fijos → Editar</b>.</div>` : ''}`;
   }
@@ -1312,6 +1338,7 @@
   });
   $('#listBody').addEventListener('click', (e) => {
     const b = e.target.closest('.item'); if (!b) return;
+    if (b.dataset.tra) { const t = state.tras.find((x) => x.id === b.dataset.tra); if (t) openTraspaso(t); return; }
     const m = state.movs.find((x) => x.id === b.dataset.id);
     if (m) loadIntoForm(m);
   });
@@ -1520,7 +1547,7 @@
     Object.keys(b).forEach((k) => (b[k] = Math.round(b[k] * 100) / 100));
     return b;
   }
-  const disponibles = () => state.cuentas.filter((c) => c.tipo !== 'Apartado' && c.tipo !== 'Crédito');
+  const disponibles = () => state.cuentas.filter((c) => !['Apartado', 'Crédito', 'Préstamo'].includes(c.tipo));
   const tarjeta = () => state.cuentas.find((c) => c.tipo === 'Crédito');
   const apartados = () => state.cuentas.filter((c) => c.tipo === 'Apartado');
   const cuentaOf = (n) => state.cuentas.find((c) => c.nombre === n);
@@ -1563,6 +1590,7 @@
         ${sinAjuste ? `<div class="nudge">👋 Para empezar, toca <b>Débito</b> y <b>Efectivo</b> y escribe cuánto tienes hoy. A partir de ahí la app lleva la cuenta sola.</div>` : ''}
         <div class="list" style="margin-top:12px">${disp.map((c) => accItem(c, 'Toca para ajustar el saldo')).join('')}</div>
         <p class="tip">Los gastos e ingresos con débito o efectivo se restan y suman solos. ¿No cuadra con tu banco? Toca la cuenta y corrige el saldo.</p>
+        ${prestamosHTML(b)}
         ${tarjetaHTML(b)}`;
     } else if (state.moneyTab === 'ahorros') {
       const apts = apartados();
@@ -1590,17 +1618,7 @@
       const groups = new Map();
       rows.forEach((t) => { if (!groups.has(t.fecha)) groups.set(t.fecha, []); groups.get(t.fecha).push(t); });
       body.innerHTML = [...groups.entries()].map(([f, ts]) => `<div class="day"><span>${esc(dayLabel(f))}</span><span></span></div>
-        <div class="list">${ts.map((t) => {
-          const ajuste = t.desde === 'Ajuste' || t.hacia === 'Ajuste';
-          const acc = ajuste ? (t.desde === 'Ajuste' ? t.hacia : t.desde) : t.hacia;
-          const c = cuentaOf(acc);
-          const title = ajuste ? `Ajuste de saldo · ${esc(acc)}` : `${esc(t.desde)} → ${esc(t.hacia)}`;
-          const sign = ajuste ? (t.desde === 'Ajuste' ? '+' : '−') : '';
-          return `<button type="button" class="item" data-tra="${esc(t.id)}">
-            <span class="e" style="background:${c ? esc(c.color) : 'var(--pink-50)'}">${c ? esc(c.emoji) : '⇄'}</span>
-            <span class="mid"><div class="t">${title}${unsynced.has(t.id) ? '<span class="badge sync">Sin subir</span>' : ''}</div>${t.nota && t.nota !== 'Ajuste de saldo' ? `<div class="s">${esc(t.nota)}</div>` : ''}</span>
-            <span class="amt">${sign}${fmt(t.monto)}</span></button>`;
-        }).join('')}</div>`).join('');
+        <div class="list">${ts.map((t) => traHTML(t, unsynced.has(t.id))).join('')}</div>`).join('');
     }
   }
 
@@ -1921,6 +1939,17 @@
 
   /* ───────── Gastos fijos ───────── */
   const fijoOf = (n) => state.fijos.find((f) => f.concepto === n);
+  // Día de pago: el que elegiste; si no, el que escribiste en las notas ("12 de cada mes"); si no, el de tu último pago
+  function diaDe(f) {
+    if (f.dia) return f.dia;
+    const n = /\b(\d{1,2})\s+(?:de\s+cada|del)\s+mes/i.exec(f.notas || '') || /\bd[ií]a\s+(\d{1,2})\b/i.exec(f.notas || '');
+    if (n && +n[1] >= 1 && +n[1] <= 31) return +n[1];
+    const p = pagosDe(f.concepto)[0];
+    return p && p.fecha ? Number(p.fecha.slice(8, 10)) : 0;
+  }
+  const FIJO_EMOJI = [[/capcut/, '✂️'], [/claude|chatgpt|openai/, '🤖'], [/google|icloud|drive|dropbox/, '☁️'], [/telcel|movistar|at&t|celular|telefono/, '📱'], [/aqua|nata|alberca/, '🏊‍♀️'], [/comapa|agua/, '💧'], [/birth|anticoncep|pastilla|farmacia/, '💊'], [/vecteezy|canva|adobe|figma/, '🎨'], [/netflix|hbo|max|disney|prime/, '🍿'], [/spotify|music/, '🎧'], [/luz|cfe/, '💡'], [/internet|izzi|telmex|totalplay|megacable/, '🌐'], [/\bgas\b/, '🔥'], [/renta|casa/, '🏠'], [/gym|gimnasio/, '🏋️'], [/apple|itunes/, '🍎']];
+  const adivina = (n) => (FIJO_EMOJI.find(([re]) => re.test(norm(n))) || [])[1] || '';
+  const fijoEmoji = (f) => f.emoji || adivina(f.concepto) || (catOf(f.categoria) || {}).emoji || '📌';
   const pagosDe = (n) => state.movs.filter((m) => m.tipo !== 'Ingreso' && m.fijo === n).sort(sortMovs);
   const fechaCorta = (f) => { const d = parseD(f); return `${d.getDate()} ${MES_C[d.getMonth()]}`; };
   const suma = (list) => list.reduce((s, x) => s + (x.monto || 0), 0);
@@ -1962,15 +1991,16 @@
     const nPag = state.fijos.filter(pagado).length;
     const y = state.fijoYear;
     const grupos = new Map();
-    [...state.fijos].sort((a, b) => a.categoria.localeCompare(b.categoria) || (a.dia || 99) - (b.dia || 99) || a.concepto.localeCompare(b.concepto))
+    [...state.fijos].sort((a, b) => a.categoria.localeCompare(b.categoria) || (diaDe(a) || 99) - (diaDe(b) || 99) || a.concepto.localeCompare(b.concepto))
       .forEach((f) => { if (!grupos.has(f.categoria)) grupos.set(f.categoria, []); grupos.get(f.categoria).push(f); });
 
     const estado = (f) => {
       const p = pagado(f);
       if (p) return ['paid', `Pagado el ${fechaCorta(p.fecha)}`];
-      if (!f.dia) return ['', 'Sin pago este mes'];
+      const dia = diaDe(f);
+      if (!dia) return ['', 'Sin pago este mes'];
       const h = hoy();
-      const d = enMes(h.getFullYear(), h.getMonth(), f.dia);
+      const d = enMes(h.getFullYear(), h.getMonth(), dia);
       const n = diasPara(d);
       if (n < 0) return ['over', `Tocaba el ${fechaCorta(dstr(d))}`];
       return n <= 7 ? ['warn', `Se paga ${cuando(n)}`] : ['', `Se paga el ${fechaCorta(dstr(d))}`];
@@ -1981,10 +2011,10 @@
       const [cls, txt] = estado(f);
       const pagos = open ? pagosDe(f.concepto).filter((m) => (m.fecha || '').startsWith(String(y))) : [];
       return `<button type="button" class="fx-row" data-fx="toggle" data-n="${esc(f.concepto)}" aria-expanded="${open}">
-          <span class="mid"><div class="t">${esc(f.concepto)}</div><div class="s ${cls}">${txt}</div></span>
+          <span class="e" style="font-size:20px">${esc(fijoEmoji(f))}</span><span class="mid"><div class="t">${esc(f.concepto)}</div><div class="s ${cls}">${txt}</div></span>
           <span class="amt">${fmt(f.monto)}</span><span class="chev">›</span></button>
         ${open ? `<div class="fx-body">
-          ${f.dia || f.notas ? `<p class="fx-note">${[f.dia ? `Se paga el día ${f.dia} de cada mes` : '', esc(f.notas)].filter(Boolean).join('<br>')}</p>` : ''}
+          ${diaDe(f) || f.notas ? `<p class="fx-note">${[diaDe(f) ? `Se paga el día ${diaDe(f)} de cada mes` : '', esc(f.notas)].filter(Boolean).join('<br>')}</p>` : ''}
           <div class="fx-year"><button type="button" class="icon-btn" data-fx="year" data-k="-1" aria-label="Año anterior">‹</button>
             <div class="mid"><b>${y}</b><br>${pagos.length} pago${pagos.length === 1 ? '' : 's'} · ${fmt(suma(pagos))}</div>
             <button type="button" class="icon-btn" data-fx="year" data-k="1" aria-label="Año siguiente">›</button></div>
@@ -1999,7 +2029,8 @@
       <div class="card hero" style="margin-top:14px"><div class="k">Gastos fijos al mes</div>
         <div class="v">${fmt(total)}</div>
         <div class="sub">${fmt(total * 12)} al año${state.fijos.length ? ` · ${nPag} de ${state.fijos.length} pagados este mes` : ''}</div></div>
-      ${[...grupos.entries()].map(([cat, fs]) => {
+      ${state.fijos.length ? `<div class="seg small" style="margin-top:12px">${[['lista', 'Lista'], ['cal', 'Calendario']].map(([v, l]) => `<button type="button" data-fx="vista" data-n="${v}" class="${state.fijoView === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
+      ${state.fijoView === 'cal' && state.fijos.length ? calHTML() : [...grupos.entries()].map(([cat, fs]) => {
         const c = catOf(cat);
         const open = state.catOpen.has(cat);
         const np = fs.filter(pagado).length;
@@ -2013,6 +2044,39 @@
       <button type="button" class="ghost wide" data-fx="nuevo">+ Nuevo gasto fijo</button>`;
   }
 
+  function calHTML() {
+    const month = state.calMonth;
+    const [y, mo] = month.split('-').map(Number);
+    const ult = new Date(y, mo, 0).getDate();
+    const pasado = month < ym(new Date());
+    const items = state.fijos.map((f) => {
+      const p = pagosDe(f.concepto).find((m) => (m.fecha || '').startsWith(month));
+      const d = p ? Number(p.fecha.slice(8, 10)) : Math.min(diaDe(f), ult);
+      const c = catOf(f.categoria);
+      return { f, p, d, color: c ? c.color : '#FDE2EC', tarde: !p && d && new Date(y, mo - 1, d) < hoy() };
+    }).filter((x) => !pasado || x.p).sort((a, b) => (a.d || 99) - (b.d || 99));
+    const h = today();
+    const celdas = Array.from({ length: new Date(y, mo - 1, 1).getDay() }, () => '<span></span>');
+    for (let d = 1; d <= ult; d++) {
+      const xs = items.filter((x) => x.d === d);
+      const cls = [`${month}-${pad(d)}` === h ? 'hoy' : '', xs.length ? 'has' : '', xs.length && xs.every((x) => x.p) ? 'ok' : '', state.calDay === d ? 'sel' : ''].join(' ');
+      celdas.push(`<button type="button" class="cal-d ${cls}"${xs.length ? ` data-fx="dia" data-n="${d}" style="background:${esc(xs[0].color)}66"` : ' disabled'} aria-label="${d} de ${MESES[mo - 1]}${xs.length ? ': ' + esc(xs.map((x) => x.f.concepto).join(', ')) : ''}">
+        <i>${d}</i><span class="em${xs.length > 1 ? ' x2' : ''}">${xs.slice(0, xs.length > 3 ? 2 : 3).map((x) => esc(fijoEmoji(x.f))).join('')}${xs.length > 3 ? `<small>+${xs.length - 2}</small>` : ''}</span></button>`);
+    }
+    const ver = items.filter((x) => x.d && (!state.calDay || x.d === state.calDay));
+    const sin = items.filter((x) => !x.d);
+    return `<div class="card cal">
+        <div class="fx-year"><button type="button" class="icon-btn" data-fx="mes" data-k="-1" aria-label="Mes anterior">‹</button>
+          <div class="mid"><b>${monthLabel(month)}</b><br>${items.filter((x) => x.p).length} de ${items.length} pagados</div>
+          <button type="button" class="icon-btn" data-fx="mes" data-k="1" aria-label="Mes siguiente">›</button></div>
+        <div class="cal-g">${['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((x) => `<b>${x}</b>`).join('')}${celdas.join('')}</div>
+      </div>
+      ${ver.length ? `<div class="section-title row"><span>${state.calDay ? `${state.calDay} de ${MESES[mo - 1]}` : 'Todo el mes'}</span>${state.calDay ? '<button type="button" class="link" data-fx="dia" data-n="0">Ver todo</button>' : `<span>${fmt(suma(ver.map((x) => x.p || x.f)))}</span>`}</div>
+      <div class="card plan"><div class="cc-rows">${ver.map((x) => `<div><span>${esc(fijoEmoji(x.f))} ${esc(x.f.concepto)}</span><b>${fmt((x.p || x.f).monto)}<small class="${x.p ? 'paid' : x.tarde ? 'over' : ''}">${x.p ? 'Pagado' : x.tarde ? 'Tocaba' : 'Se paga'} el ${x.d} ${MES_C[mo - 1]}</small></b></div>`).join('')}</div></div>`
+        : '<p class="tip">No hay pagos registrados este mes.</p>'}
+      ${sin.length ? `<div class="nudge">Sin fecha de pago: ${sin.map((x) => esc(x.f.concepto)).join(', ')}. Pónsela en <b>Lista → Editar</b>.</div>` : ''}`;
+  }
+
   function openFijo(f) {
     if (!fijosListo()) return;
     const cats = state.cats.filter((c) => c.tipo === 'Gasto').map((c) => c.nombre);
@@ -2021,13 +2085,26 @@
       <div class="field"><label class="label" for="xCon">Concepto</label><input class="text" id="xCon" value="${esc(f ? f.concepto : '')}" placeholder="Ej. CapCut" autocomplete="off"></div>
       <div class="field"><label class="label" for="xCat">Categoría</label><select class="text" id="xCat"><option value="">Elige una categoría</option>${cats.map((n) => `<option${f && f.categoria === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
       <div class="field"><label class="label" for="xMon">Cantidad al mes</label><input class="text money" id="xMon" inputmode="decimal" value="${f && f.monto ? f.monto : ''}" placeholder="$0" autocomplete="off"></div>
-      <div class="field"><label class="label" for="xDia">Fecha de pago <span class="hint">opcional · cada mes</span></label><select class="text" id="xDia">${diasOpts(f ? f.dia : 0)}</select></div>
+      <div class="field"><label class="label" for="xDia">Fecha de pago <span class="hint">opcional · cada mes</span></label><select class="text" id="xDia">${diasOpts(f ? diaDe(f) : 0)}</select></div>
       <div class="field"><label class="label" for="xNot">Notas <span class="hint">opcional</span></label><textarea id="xNot" rows="2" placeholder="Ej. Plan familiar">${esc(f ? f.notas : '')}</textarea></div>
+      ${emojiField(f ? fijoEmoji(f) : '📌')}
       <button type="button" class="primary" id="xSave">${f ? 'Guardar cambios' : 'Agregar gasto fijo'}</button>
       ${f ? '<button type="button" class="danger wide" id="xDel">Eliminar gasto fijo</button>' : ''}
     `, (el) => {
+      const em = el.querySelector('#fEmoji');
+      let emTocado = !!f;
+      em.addEventListener('input', () => { emTocado = true; });
+      el.querySelector('#fEmojiGrid').addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        emTocado = true;
+        em.value = b.textContent;
+        el.querySelectorAll('#fEmojiGrid button').forEach((x) => x.classList.toggle('on', x === b));
+      });
+      const sugiere = () => { if (!emTocado) em.value = fijoEmoji({ concepto: el.querySelector('#xCon').value, categoria: el.querySelector('#xCat').value }); };
+      el.querySelector('#xCon').addEventListener('input', sugiere);
+      el.querySelector('#xCat').addEventListener('change', sugiere);
       el.querySelector('#xSave').addEventListener('click', () => {
-        const nuevo = { concepto: el.querySelector('#xCon').value.trim(), categoria: el.querySelector('#xCat').value, monto: parseAmount(el.querySelector('#xMon').value) || 0, notas: el.querySelector('#xNot').value.trim(), dia: Number(el.querySelector('#xDia').value) || 0 };
+        const nuevo = { concepto: el.querySelector('#xCon').value.trim(), categoria: el.querySelector('#xCat').value, monto: parseAmount(el.querySelector('#xMon').value) || 0, notas: el.querySelector('#xNot').value.trim(), dia: Number(el.querySelector('#xDia').value) || 0, emoji: em.value.trim() };
         if (!nuevo.concepto) { toast('Escribe el concepto'); return; }
         if (!nuevo.categoria) { toast('Elige una categoría'); return; }
         if (!nuevo.monto) { toast('Escribe la cantidad al mes'); return; }
@@ -2097,6 +2174,9 @@
     if (fx === 'editar') openFijo(fijoOf(n));
     if (fx === 'asignar') openAsignar(fijoOf(n));
     if (fx === 'quitar' && fijosListo() && confirm('¿Quitar este pago del gasto fijo? La transacción no se borra.')) asignar({ [b.dataset.id]: '' });
+    if (fx === 'vista') { state.fijoView = n; LS.set('fijoView', n); renderMoney(); }
+    if (fx === 'mes') { state.calMonth = shiftMonth(state.calMonth, Number(b.dataset.k)); state.calDay = 0; renderMoney(); }
+    if (fx === 'dia') { state.calDay = Number(n) === state.calDay ? 0 : Number(n); renderMoney(); }
     if (fx === 'year') { state.fijoYear += Number(b.dataset.k); renderMoney(); }
     if (fx === 'cat') {
       if (!state.catOpen.delete(n)) state.catOpen.add(n);
@@ -2121,21 +2201,219 @@
     renderSaveBtn();
   });
 
-  function convertToAtm() {
-    const m = state.movs.find((x) => x.id === state.editingId);
-    if (!m || !confirm(`¿Pasar ${fmt(m.monto)} de Débito a Efectivo?\n\nDejará de contar como gasto y quedará como traspaso en Dinero → Historial.`)) return;
-    state.movs = state.movs.filter((x) => x.id !== m.id);
-    persist();
-    enqueue('delete', { id: m.id });
-    addTraspaso({ id: uid(), fecha: m.fecha, monto: m.monto, desde: 'Débito', hacia: 'Efectivo', nota: 'Retiro de cajero', creado: new Date().toISOString() });
-    resetForm();
-    showView('v-money');
-    state.moneyTab = 'historial';
-    renderMoney();
-    toast('Listo, ahora está en tu efectivo 💵');
+  /* ───────── Movimientos que no son gasto ni ingreso: tarjeta, ahorro, cajero, préstamos ───────── */
+  const prestamos = () => state.cuentas.filter((c) => c.tipo === 'Préstamo');
+  function verOk(n) {
+    if (isDemo() || state.ver >= n) return true;
+    toast('Primero actualiza Code.gs en Apps Script');
+    return false;
   }
 
-  $('#atmBtn').addEventListener('click', convertToAtm);
+  function renderConv(m) {
+    const ops = !m || !['Débito', 'Efectivo'].includes(m.metodo) ? []
+      : m.tipo === 'Ingreso'
+        ? [['prestamo', '🤝', 'Me pagaron un préstamo'], ['ahorro', '🐷', 'Lo saqué de mi ahorro']]
+        : [tarjeta() && ['tarjeta', '💳', 'Pago de mi tarjeta'], ['ahorro', '🐷', 'Lo pasé a mi ahorro'], ['prestamo', '🤝', 'Lo presté'], m.metodo === 'Débito' && ['cajero', '🏧', 'Retiro de cajero']].filter(Boolean);
+    $('#convBox').hidden = !ops.length;
+    $('#convLabel').textContent = m && m.tipo === 'Ingreso' ? '¿No fue un ingreso?' : '¿No fue un gasto?';
+    $('#convChips').innerHTML = ops.map(([k, e, t]) => `<button type="button" class="acc-chip" data-k="${k}"><span class="e" style="background:var(--pink-50)">${e}</span><span class="n">${t}</span></button>`).join('');
+  }
+
+  // ¿Capturaste el saldo de esa cuenta después de este movimiento? Entonces ya lo trae descontado.
+  function yaEnSaldo(m, cuenta) {
+    const t0 = +new Date(m.creado || m.fecha);
+    return state.tras.some((t) => t.nota === 'Ajuste de saldo' && (t.desde === cuenta || t.hacia === cuenta) && +new Date(t.creado) > t0);
+  }
+
+  function openConv(m, k) {
+    const inc = m.tipo === 'Ingreso';
+    if (k === 'prestamo' && !verOk(8)) return;
+    const lista = k === 'tarjeta' ? [tarjeta()] : k === 'ahorro' ? apartados() : k === 'cajero' ? [cuentaOf('Efectivo')] : prestamos();
+    if (k === 'ahorro' && !lista.length) { toast('Primero crea un apartado en Dinero → Ahorros'); return; }
+    if (k === 'prestamo' && inc && !lista.length) { toast('Aún no tienes préstamos registrados'); return; }
+    let otra = lista.length ? lista[0].nombre : '';
+    const nuevoNombre = k === 'prestamo' && !inc;
+    const titulo = { tarjeta: 'Pago de tarjeta', ahorro: inc ? 'Salió de tu ahorro' : 'Pasó a tu ahorro', cajero: 'Retiro de cajero', prestamo: inc ? 'Te pagaron un préstamo' : 'Préstamo' }[k];
+    openSheet(titulo, `
+      <p class="muted">${fmt(m.monto)} del ${esc(dayLabel(m.fecha).toLowerCase())}. Dejará de contar como ${inc ? 'ingreso' : 'gasto'} en tus resúmenes.</p>
+      ${nuevoNombre ? `<div class="field"><label class="label" for="cvQuien">¿A quién le prestaste?</label><input class="text" id="cvQuien" value="${esc(otra)}" placeholder="Ej. Mamá" autocomplete="off"></div>` : ''}
+      <div class="field"${lista.length > 1 || (nuevoNombre && lista.length) || (k === 'prestamo' && inc) ? '' : ' hidden'}><span class="label">${nuevoNombre ? 'O elige' : inc ? '¿De dónde?' : '¿A cuál?'}</span><div class="acc-chips" id="cvLista"></div></div>
+      <div class="budget-hint" id="cvAntes"></div>
+      <label class="pick" id="cvYaBox" style="border:0"${k === 'tarjeta' || k === 'ahorro' ? '' : ' hidden'}><input type="checkbox" id="cvYa"><span class="mid">El saldo de arriba ya lo incluye<div class="s">Márcalo si lo actualizaste en la app después de este movimiento</div></span></label>
+      <button type="button" class="primary" id="cvSave">Guardar</button>
+    `, (el) => {
+      const q = (x) => el.querySelector(x);
+      const nombre = () => { const v = nuevoNombre ? q('#cvQuien').value.trim() : otra; const c = state.cuentas.find((x) => norm(x.nombre) === norm(v)); return c ? c.nombre : v; };
+      const paint = () => {
+        q('#cvLista').innerHTML = lista.map((c) => `<button type="button" class="acc-chip${norm(c.nombre) === norm(nombre()) ? ' on' : ''}" data-v="${esc(c.nombre)}"><span class="e" style="background:${esc(c.color)}">${esc(c.emoji)}</span><span class="n">${esc(c.nombre)}</span></button>`).join('');
+        const hoyB = balances()[nombre()] || 0;
+        const luego = q('#cvYa').checked ? hoyB : r2(hoyB + (inc ? -m.monto : m.monto));
+        const ver = (v) => (k === 'tarjeta' ? fmt(-v) : fmt(v));
+        q('#cvAntes').hidden = !nombre();
+        q('#cvAntes').innerHTML = `${k === 'tarjeta' ? 'Debes en tu tarjeta' : k === 'prestamo' ? `${esc(nombre())} te debe` : `Saldo de ${esc(nombre())}`}: ${ver(hoyB)} → <b>${ver(luego)}</b>`;
+      };
+      const elegir = () => { q('#cvYa').checked = (k === 'tarjeta' || k === 'ahorro') && yaEnSaldo(m, nombre()); paint(); };
+      elegir();
+      q('#cvYa').addEventListener('change', paint);
+      if (nuevoNombre) q('#cvQuien').addEventListener('input', paint);
+      q('#cvLista').addEventListener('click', (e) => {
+        const b = e.target.closest('.acc-chip'); if (!b) return;
+        otra = b.dataset.v;
+        if (nuevoNombre) q('#cvQuien').value = otra;
+        elegir();
+      });
+      q('#cvSave').addEventListener('click', () => {
+        const n = nombre();
+        if (!n) { toast('Escribe a quién le prestaste'); return; }
+        if (!asegurarPrestamo(n, k === 'prestamo')) return;
+        state.movs = state.movs.filter((x) => x.id !== m.id);
+        persist();
+        enqueue('delete', { id: m.id });
+        const nota = [m.concepto, m.notas].filter(Boolean).join(' · ') || (k === 'cajero' ? 'Retiro de cajero' : '');
+        const t = { id: uid(), fecha: m.fecha, monto: m.monto, desde: inc ? n : m.metodo, hacia: inc ? m.metodo : n, nota, creado: new Date().toISOString() };
+        addTraspaso(t);
+        if (q('#cvYa').checked) addTraspaso({ ...t, id: t.id + '-a', desde: inc ? 'Ajuste' : n, hacia: inc ? n : 'Ajuste', nota: 'Ya estaba en el saldo' });
+        closeSheet();
+        resetForm();
+        renderAll();
+        showView('v-list');
+        toast('Listo, ya no cuenta en tus resúmenes ✿');
+      });
+    });
+  }
+
+  // Crea la "cuenta" de la persona a la que le prestaste, si no existe
+  function asegurarPrestamo(n, es) {
+    if (!es) return true;
+    const c = cuentaOf(n);
+    if (c && c.tipo === 'Préstamo') return true;
+    if (c || norm(n) === 'ajuste') { toast('Ya tienes una cuenta con ese nombre, usa otro'); return false; }
+    commitCuentas(state.cuentas.concat({ nombre: n, tipo: 'Préstamo', emoji: '🤝', color: '#CDE3F7', meta: 0 }));
+    return true;
+  }
+
+  function traTitulo(t) {
+    const tipo = (n) => (cuentaOf(n) || {}).tipo;
+    if (t.desde === 'Ajuste' || t.hacia === 'Ajuste') return `Ajuste de saldo · ${t.desde === 'Ajuste' ? t.hacia : t.desde}`;
+    if (tipo(t.hacia) === 'Crédito') return 'Pago de tarjeta';
+    if (tipo(t.hacia) === 'Préstamo') return `Préstamo a ${t.hacia}`;
+    if (tipo(t.desde) === 'Préstamo') return `Pago de ${t.desde}`;
+    if (tipo(t.hacia) === 'Apartado') return `Pasaste a ${t.hacia}`;
+    if (tipo(t.desde) === 'Apartado') return `Sacaste de ${t.desde}`;
+    if (t.desde === 'Débito' && t.hacia === 'Efectivo') return 'Retiro de cajero';
+    return `${t.desde} → ${t.hacia}`;
+  }
+  function traHTML(t, unsynced) {
+    const ajuste = t.desde === 'Ajuste' || t.hacia === 'Ajuste';
+    const tipo = (cuentaOf(t.desde) || {}).tipo;
+    const c = cuentaOf(ajuste ? (t.desde === 'Ajuste' ? t.hacia : t.desde) : tipo === 'Préstamo' || tipo === 'Apartado' ? t.desde : t.hacia);
+    const sub = [ajuste ? '' : `${t.desde} → ${t.hacia}`, t.nota === 'Ajuste de saldo' ? '' : t.nota].filter(Boolean).join(' · ');
+    return `<button type="button" class="item" data-tra="${esc(t.id)}">
+      <span class="e" style="background:${c ? esc(c.color) : 'var(--pink-50)'}">${c ? esc(c.emoji) : '⇄'}</span>
+      <span class="mid"><div class="t">${esc(traTitulo(t))}${unsynced ? '<span class="badge sync">Sin subir</span>' : ''}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</span>
+      <span class="amt" style="color:var(--muted)">${ajuste ? (t.desde === 'Ajuste' ? '+' : '−') : ''}${fmt(t.monto)}</span></button>`;
+  }
+  function quitarTraspaso(t) {
+    const ids = [t.id, t.id + '-a'].filter((id) => state.tras.some((x) => x.id === id));
+    state.tras = state.tras.filter((x) => !ids.includes(x.id));
+    persist();
+    ids.forEach((id) => enqueue('deleteTraspaso', { id }));
+  }
+  function openTraspaso(t) {
+    const ajuste = t.desde === 'Ajuste' || t.hacia === 'Ajuste';
+    const propia = (n) => n === 'Débito' || n === 'Efectivo';
+    const como = ajuste || propia(t.desde) === propia(t.hacia) ? (!ajuste && t.desde === 'Débito' ? 'Gasto' : '') : propia(t.desde) ? 'Gasto' : 'Ingreso';
+    openSheet(esc(traTitulo(t)), `
+      <div class="card plan"><div class="cc-rows">
+        <div><span>Cantidad</span><b>${fmt(t.monto)}</b></div>
+        <div><span>Fecha</span><b>${esc(dayLabel(t.fecha))}</b></div>
+        ${ajuste ? '' : `<div><span>Movimiento</span><b>${esc(t.desde)} → ${esc(t.hacia)}</b></div>`}
+        ${t.nota ? `<div><span>Nota</span><b style="font-weight:400;overflow-wrap:anywhere">${esc(t.nota)}</b></div>` : ''}
+      </div></div>
+      <p class="tip">No cuenta como gasto ni como ingreso en tus resúmenes.</p>
+      ${como ? `<button type="button" class="ghost wide" id="trVolver">Sí fue un ${como.toLowerCase()}, regresarlo</button>` : ''}
+      <button type="button" class="danger wide" id="trDel">Eliminar</button>
+    `, (el) => {
+      if (como) el.querySelector('#trVolver').addEventListener('click', () => {
+        quitarTraspaso(t);
+        const mov = { id: uid(), fecha: t.fecha, tipo: como, monto: t.monto, metodo: como === 'Gasto' ? t.desde : t.hacia, concepto: '', categoria: '', notas: t.nota, origen: 'App', comercio: '', fijo: '', meses: 0, estado: 'Por revisar', creado: new Date().toISOString() };
+        state.movs.unshift(mov);
+        persist();
+        enqueue('add', mov);
+        renderAll();
+        closeSheet();
+        loadIntoForm(mov);
+        toast('Listo, ponle concepto y categoría');
+      });
+      el.querySelector('#trDel').addEventListener('click', () => {
+        if (!confirm(`¿Eliminar este movimiento de ${fmt(t.monto)}? Los saldos se recalculan.`)) return;
+        quitarTraspaso(t);
+        renderAll();
+        closeSheet();
+        toast('Movimiento eliminado');
+      });
+    });
+  }
+
+  /* Préstamos por cobrar */
+  function prestamosHTML(b) {
+    const vivos = prestamos().filter((c) => Math.abs(b[c.nombre]) >= 0.01);
+    return `<div class="section-title">Te deben</div>
+      ${vivos.map((c) => {
+        const dado = r2(state.tras.reduce((s, t) => s + (t.hacia === c.nombre ? t.monto : 0), 0));
+        const pagado = r2(dado - b[c.nombre]);
+        return `<button type="button" class="card goal" data-prestamo="${esc(c.nombre)}"><div class="goal-top"><span class="e" style="background:${esc(c.color)}">${esc(c.emoji)}</span>
+          <span class="mid"><div class="t">${esc(c.nombre)}</div><div class="s">${pagado > 0 ? `Te ha pagado ${fmt(pagado)} de ${fmt(dado)}` : 'Aún no te paga'}</div></span><span class="amt">${fmt(b[c.nombre])}</span></div>
+          ${pagado > 0 ? `<div class="track"><div class="fill" style="width:${Math.min(100, (pagado / dado) * 100)}%"></div></div>` : ''}</button>`;
+      }).join('') || '<div class="card empty-small">Nadie te debe dinero ✿</div>'}
+      <button type="button" class="ghost wide" data-prestamo="">+ Nuevo préstamo</button>`;
+  }
+  function openPrestamo(c) {
+    const bal = balances()[c.nombre] || 0;
+    const rows = state.tras.filter((t) => t.desde === c.nombre || t.hacia === c.nombre).sort((a, z) => (z.fecha || '').localeCompare(a.fecha || ''));
+    openSheet(`${esc(c.emoji)} ${esc(c.nombre)}`, `
+      <div class="card hero"><div class="k">Te debe</div><div class="v">${fmt(bal)}</div></div>
+      <div class="row-actions"><button type="button" class="ghost" id="pIn">Me pagó</button><button type="button" class="ghost" id="pOut">Le presté más</button></div>
+      <p class="tip">Si el pago te llega a débito y aparece solo en Movimientos, mejor abre ese ingreso y toca <b>Me pagaron un préstamo</b>.</p>
+      <div class="card plan" style="margin-top:14px"><div class="cc-rows">${rows.map((t) => `<div><span>${fechaCorta(t.fecha)} · ${t.hacia === c.nombre ? 'Le prestaste' : 'Te pagó'}</span><b class="${t.hacia === c.nombre ? '' : 'paid'}">${fmt(t.monto)}</b></div>`).join('')}</div></div>
+    `, (el) => {
+      el.querySelector('#pIn').addEventListener('click', () => { closeSheet(); setTimeout(() => openMove({ desde: c.nombre, hacia: 'Débito', monto: Math.max(0, bal) }), 250); });
+      el.querySelector('#pOut').addEventListener('click', () => { closeSheet(); setTimeout(() => openMove({ desde: 'Débito', hacia: c.nombre }), 250); });
+    });
+  }
+  function openPrestamoNuevo() {
+    if (!verOk(8)) return;
+    openSheet('Nuevo préstamo', `
+      <p class="muted">Si ya aparece como gasto en Movimientos, ábrelo ahí y toca <b>Lo presté</b>.</p>
+      <div class="card amount-card"><label for="pMonto">¿Cuánto prestaste?</label><div class="amount"><span>$</span><input class="money" id="pMonto" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+      <div class="field"><label class="label" for="pQuien">¿A quién?</label><input class="text" id="pQuien" placeholder="Ej. Mamá" autocomplete="off"></div>
+      <div class="two"><div class="field"><label class="label" for="pDe">Desde</label><select class="text" id="pDe"><option>Débito</option><option>Efectivo</option></select></div>
+      <div class="field"><label class="label" for="pFecha">Fecha</label><input type="date" id="pFecha" value="${today()}"></div></div>
+      <button type="button" class="primary" id="pSave">Guardar préstamo</button>
+    `, (el) => el.querySelector('#pSave').addEventListener('click', () => {
+      const monto = parseAmount(el.querySelector('#pMonto').value);
+      const v = el.querySelector('#pQuien').value.trim();
+      if (!monto) { toast('Escribe cuánto prestaste'); return; }
+      if (!v) { toast('Escribe a quién'); return; }
+      const ex = state.cuentas.find((x) => norm(x.nombre) === norm(v));
+      const n = ex ? ex.nombre : v;
+      if (!asegurarPrestamo(n, true)) return;
+      addTraspaso({ id: uid(), fecha: el.querySelector('#pFecha').value || today(), monto, desde: el.querySelector('#pDe').value, hacia: n, nota: '', creado: new Date().toISOString() });
+      closeSheet();
+      toast('Préstamo guardado ✿');
+    }));
+  }
+
+  $('#convChips').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-k]');
+    const m = b && state.movs.find((x) => x.id === state.editingId);
+    if (m) openConv(m, b.dataset.k);
+  });
+  $('#moneyBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-prestamo]');
+    if (!b) return;
+    if (b.dataset.prestamo) openPrestamo(cuentaOf(b.dataset.prestamo)); else openPrestamoNuevo();
+  });
   $('#fecha').addEventListener('change', () => { renderBudgetHint(); renderMeses(); });
   $('#mesesSel').addEventListener('change', () => { renderMeses(); renderBudgetHint(); });
   $('#monto').addEventListener('input', () => renderMeses());
@@ -2154,13 +2432,7 @@
     const tr = e.target.closest('[data-tra]');
     if (tr) {
       const t = state.tras.find((x) => x.id === tr.dataset.tra);
-      if (t && confirm(`¿Borrar este movimiento de ${fmt(t.monto)}? Los saldos se recalculan.`)) {
-        state.tras = state.tras.filter((x) => x !== t);
-        persist();
-        enqueue('deleteTraspaso', { id: t.id });
-        renderAll();
-        toast('Movimiento borrado');
-      }
+      if (t) openTraspaso(t);
     }
   });
 
