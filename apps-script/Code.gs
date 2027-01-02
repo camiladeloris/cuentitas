@@ -41,9 +41,9 @@ const CATEGORIAS = [
 ];
 
 const CTA_HEADERS = ['Nombre', 'Tipo', 'Emoji', 'Color', 'Meta', 'Saldo', 'Límite', 'Pago sin intereses', 'Pago mínimo', 'Día de corte', 'Día de pago', 'Corte capturado', 'Pagos base'];
-const VERSION = 8; // la app la usa para saber si este script está al día
+const VERSION = 9; // la app la usa para saber si este script está al día
 const TRA_HEADERS = ['ID', 'Fecha', 'Monto', 'Desde', 'Hacia', 'Nota', 'Creado'];
-const FIJ_HEADERS = ['Concepto', 'Categoría', 'Cantidad al mes', 'Notas', 'Último pago', 'Pagado este año', 'Día de pago', 'Emoji'];
+const FIJ_HEADERS = ['Concepto', 'Categoría', 'Cantidad', 'Notas', 'Último pago', 'Pagado este año', 'Día de pago', 'Emoji', 'Frecuencia', 'Mes de cobro'];
 const CUENTAS_DEFAULT = [
   { nombre: 'Débito', tipo: 'Disponible', emoji: '💳', color: '#F9C6D3' },
   { nombre: 'Efectivo', tipo: 'Disponible', emoji: '💵', color: '#C8EBDD' },
@@ -864,13 +864,13 @@ function addBudgetRule_(sh, budgetRow, from, to, firstCatCol, n, ini, fin) {
 function setupFijos_(ss) {
   let sh = ss.getSheetByName(SHEETS.fij);
   if (!sh) sh = ss.insertSheet(SHEETS.fij);
+  sh.getRange('I1:M1').clear(); // ahí estaba el total en versiones anteriores
   sh.getRange(1, 1, 1, FIJ_HEADERS.length).setValues([FIJ_HEADERS]);
   styleHeader_(sh.getRange(1, 1, 1, FIJ_HEADERS.length));
   sh.setFrozenRows(1);
-  [180, 150, 130, 240, 120, 140, 100, 70].forEach((w, i) => sh.setColumnWidth(i + 1, w));
-  sh.getRange('I1').clear(); // ahí estaba el total en versiones anteriores
-  sh.getRange('J1:K1').setValues([['Total al mes', '=SUM(C2:C)']]).setFontWeight('bold').setBackground(PINK).setFontColor(INK);
-  sh.getRange('K1').setNumberFormat(MONEY);
+  [180, 150, 130, 240, 120, 140, 100, 70, 100, 110].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.getRange('L1:M1').setValues([['Total al mes', '=SUMIF(I2:I,"<>Anual",C2:C)']]).setFontWeight('bold').setBackground(PINK).setFontColor(INK);
+  sh.getRange('M1').setNumberFormat(MONEY).setNote('Sin los gastos anuales');
 
   // Columna que liga cada movimiento con su gasto fijo
   const head = ss.getSheetByName(SHEETS.mov).getRange(1, COL['Gasto fijo'] + 1, 1, 1);
@@ -885,12 +885,12 @@ function fijos_(ss) {
     .getRange(2, 1, sh.getLastRow() - 1, FIJ_HEADERS.length)
     .getValues()
     .filter((r) => r[0])
-    .map((r) => ({ concepto: String(r[0]), categoria: String(r[1] || ''), monto: Number(r[2]) || 0, notas: String(r[3] || ''), dia: Number(r[6]) || 0, emoji: String(r[7] || '') }));
+    .map((r) => ({ concepto: String(r[0]), categoria: String(r[1] || ''), monto: Number(r[2]) || 0, notas: String(r[3] || ''), dia: Number(r[6]) || 0, emoji: String(r[7] || ''), frec: r[8] === 'Anual' ? 'Anual' : '', mes: Number(r[9]) || 0 }));
 }
 
 function saveFijos_(ss, d) {
   const previa = ss.getSheetByName(SHEETS.fij);
-  if (!previa || previa.getRange(1, FIJ_HEADERS.length, 1, 1).getValues()[0][0] !== 'Emoji') setupFijos_(ss);
+  if (!previa || previa.getRange(1, FIJ_HEADERS.length, 1, 1).getValues()[0][0] !== FIJ_HEADERS[FIJ_HEADERS.length - 1]) setupFijos_(ss);
   const sh = ss.getSheetByName(SHEETS.fij);
   if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, FIJ_HEADERS.length).clearContent();
   const list = (d.fijos || []).filter((f) => f && f.concepto);
@@ -908,6 +908,8 @@ function saveFijos_(ss, d) {
         `=SUMIFS(${R.monto},${F},$A${r},${R.fecha},">="&DATE(YEAR(TODAY()),1,1),${R.fecha},"<"&DATE(YEAR(TODAY())+1,1,1))`,
         Number(f.dia) || '',
         f.emoji || '',
+        f.frec === 'Anual' ? 'Anual' : '',
+        f.frec === 'Anual' ? Number(f.mes) || '' : '',
       ];
     });
     sh.getRange(2, 1, rows.length, FIJ_HEADERS.length).setValues(rows);
